@@ -351,6 +351,8 @@ pub(crate) fn apply_upstream_theme(ctx: egui::Context, theme: &str, density: Den
     style.spacing.scroll.floating = false;
     style.spacing.scroll.bar_width = 12.0;
     style.spacing.scroll.handle_min_length = 32.0;
+    // No shading where the content goes on.
+    style.spacing.scroll.fade.strength = 0.0;
 
     style.text_styles = std::collections::BTreeMap::from([
         (
@@ -4310,8 +4312,8 @@ fn dropdown_on<R>(
 pub(crate) struct ValueMenu {
     id: u32,
     is_new: bool,
-    /// Entry chosen with the wheel or the arrow keys. A click on the field or anywhere in the
-    /// list takes it, unless the pointer has been moved to another entry afterwards.
+    /// Entry chosen with the wheel or the arrow keys. A click anywhere takes it, unless the
+    /// pointer has been moved to another entry afterwards.
     pick: Option<usize>,
     /// When the pick was last moved, in seconds.
     picked_at: f64,
@@ -4394,7 +4396,6 @@ fn show_value_menu(
     // Where the list was in the last frame. There is none yet when it has just been opened.
     let area = ctx.memory(|memory| memory.area_rect(popup_id));
     let area = area.filter(|_| !menu.is_new);
-    let on_field = pointer.is_some_and(|pointer| anchor.contains(pointer));
     let on_list = pointer.is_some_and(|pointer| area.is_some_and(|area| area.contains(pointer)));
 
     // The wheel belongs to the open list, wherever the pointer is.
@@ -4480,13 +4481,27 @@ fn show_value_menu(
             });
         on_entries = on_list && pointer.is_some_and(|pos| entries.inner_rect.contains(pos));
     });
-    // The highlighted entry is taken, also by a click between two entries.
-    if (on_entries || on_field && !on_list) && ctx.input(|input| input.pointer.primary_clicked()) {
-        chosen = menu.pick.or(chosen);
+    if menu.pick.is_some() {
+        shield(&ctx);
+        // Only the scroll bar and the edge of the list keep their clicks.
+        if (on_entries || !on_list) && ctx.input(|input| input.pointer.primary_clicked()) {
+            chosen = menu.pick;
+        }
     }
     let close = !menu.is_new && area.is_some_and(|area| dropdown_should_close(&ctx, area, anchor));
     menu.is_new = false;
     MenuResult { chosen, close }
+}
+
+/// Keeps clicks away from everything below the popups.
+fn shield(ctx: &egui::Context) {
+    let window = ctx.content_rect();
+    egui::Area::new(Id::unique("popup-shield"))
+        .order(egui::Order::Middle)
+        .fixed_pos(window.min)
+        .show(ctx, |ui| {
+            ui.allocate_response(window.size(), Sense::click_and_drag())
+        });
 }
 
 fn dropdown_should_close(ctx: &egui::Context, area_rect: Rect, anchor_rect: Rect) -> bool {
@@ -6188,6 +6203,8 @@ mod ui_tests {
         chosen: Option<usize>,
         close: bool,
         time: f64,
+        /// Something else in the window was clicked.
+        clicked_below: bool,
     }
 
     const MENU_ANCHOR: Rect = Rect::from_min_max(Pos2::new(100.0, 40.0), Pos2::new(400.0, 70.0));
@@ -6200,6 +6217,7 @@ mod ui_tests {
                 chosen: None,
                 close: false,
                 time: 0.0,
+                clicked_below: false,
             };
             test.frame(Vec::new());
             test.frame(Vec::new());
@@ -6216,9 +6234,17 @@ mod ui_tests {
             };
             let theme = NpiTheme::by_name("DarkTheme.xaml");
             let labels = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
-            let Self { ctx, menu, .. } = self;
+            let Self {
+                ctx,
+                menu,
+                clicked_below,
+                ..
+            } = self;
             let mut result = None;
             let mut output = ctx.run_ui(input, |ui| {
+                let button = Rect::from_center_size(Pos2::new(700.0, 600.0), Vec2::splat(50.0));
+                let button = ui.interact(button, Id::unique("button"), Sense::click());
+                *clicked_below |= button.clicked();
                 result = Some(show_value_menu(
                     ui,
                     MENU_ANCHOR,
@@ -6386,7 +6412,7 @@ mod ui_tests {
     }
 
     #[test]
-    fn outside_the_list_the_wheel_works_as_well_and_a_click_closes_it() {
+    fn after_the_wheel_a_click_anywhere_takes_the_entry_and_does_nothing_else() {
         let mut test = MenuTest::open();
         let outside = Pos2::new(700.0, 600.0);
         test.point(outside);
@@ -6394,8 +6420,19 @@ mod ui_tests {
         assert_eq!(test.menu.pick, Some(3));
         let below = test.ctx.input(|input| input.smooth_scroll_delta());
         assert_eq!(below, Vec2::ZERO, "nothing else scrolls");
+        test.rest();
+        assert_eq!(test.click(outside), Some(3));
+        assert!(!test.clicked_below);
+    }
+
+    #[test]
+    fn without_the_wheel_a_click_outside_only_closes_the_list() {
+        let mut test = MenuTest::open();
+        let outside = Pos2::new(700.0, 600.0);
+        test.point(outside);
         assert_eq!(test.click(outside), None);
         assert!(test.close);
+        assert!(test.clicked_below);
     }
 
     #[test]

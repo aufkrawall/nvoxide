@@ -3442,6 +3442,11 @@ impl OriginalInspectorApp {
                 menu = None;
             }
 
+            // Typing is optional here, so the field only looks like one for text while it is open.
+            if menu.is_none() && !focused && resp.hovered() {
+                ui.set_cursor_icon(egui::CursorIcon::Default);
+            }
+
             if !valid {
                 resp.clone().on_hover_text(invalid_value_note(&typed));
             }
@@ -4306,9 +4311,13 @@ pub(crate) struct ValueMenu {
     id: u32,
     is_new: bool,
     /// Entry chosen with the wheel or the arrow keys. A click on the field or anywhere in the
-    /// list takes it, unless the pointer has been moved to another entry.
+    /// list takes it, unless the pointer has been moved to another entry afterwards.
     pick: Option<usize>,
+    /// When the pick was last moved, in seconds, and where the pointer came to rest after it.
+    picked_at: f64,
     pointer_at_pick: Option<Pos2>,
+    /// Entry the pointer was last over, from which the wheel goes on.
+    hovered: Option<usize>,
     /// Part of a wheel step, from touchpads and wheels that report less than one.
     wheel: f32,
 }
@@ -4319,7 +4328,9 @@ impl ValueMenu {
             id,
             is_new: true,
             pick: None,
+            picked_at: f64::NEG_INFINITY,
             pointer_at_pick: None,
+            hovered: None,
             wheel: 0.0,
         }
     }
@@ -4369,9 +4380,14 @@ fn show_value_menu(
     labels: &[&str],
     current: Option<usize>,
 ) -> MenuResult {
-    /// The hand moves a little while it turns the wheel and clicks.
-    const STEADY: f32 = 12.0;
+    /// Seconds after a wheel step in which the wheel still counts as turning. The hand moves the
+    /// mouse meanwhile, which must not change the pick.
+    const TURNING: f64 = 0.3;
+    /// Afterwards, the pointer takes over once it has moved by an entry.
+    const STEADY: f32 = MENU_ROW_HEIGHT;
     let ctx = ui.ctx().clone();
+    let now = ctx.input(|input| input.time);
+    let turning = menu.pick.is_some() && now - menu.picked_at < TURNING;
     let popup_id = Id::unique(("value-combo-popup", menu.id));
     let pointer = ctx.pointer_latest_pos();
     // Where the list was in the last frame. There is none yet when it has just been opened.
@@ -4384,7 +4400,7 @@ fn show_value_menu(
         .is_some_and(|pointer| area.is_some_and(|area| area.union(anchor).contains(pointer)));
 
     let mut steps = 0;
-    if on_field || on_list || between {
+    if on_field || on_list || between || turning {
         steps = menu.wheel_steps(&ctx);
         // The field lies in the settings list, which must not scroll away below it.
         ctx.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
@@ -4395,17 +4411,28 @@ fn show_value_menu(
             steps -= isize::from(input.key_pressed(egui::Key::ArrowUp));
         });
     }
-    if let (Some(pointer), Some(before)) = (pointer, menu.pointer_at_pick)
-        && on_list
-        && pointer.distance(before) > STEADY
+    if menu.pick.is_some()
+        && let Some(pointer) = pointer
     {
-        menu.pick = None;
-        menu.pointer_at_pick = None;
+        match menu.pointer_at_pick {
+            Some(before) if !turning => {
+                if on_list && pointer.distance(before) > STEADY {
+                    menu.pick = None;
+                }
+            }
+            _ => menu.pointer_at_pick = Some(pointer),
+        }
+    }
+    if !on_list {
+        menu.hovered = None;
     }
     if steps != 0 {
         let last = labels.len() as isize - 1;
-        let start = menu.pick.or(current).map_or(-1, |index| index as isize);
+        // Always on from the highlighted entry.
+        let start = menu.pick.or(menu.hovered).or(current);
+        let start = start.map_or(-1, |index| index as isize);
         menu.pick = Some((start + steps).clamp(0, last) as usize);
+        menu.picked_at = now;
         menu.pointer_at_pick = pointer;
     }
 
@@ -4441,6 +4468,9 @@ fn show_value_menu(
                         popup_row_lit(ui, theme, label, is_current, width, MENU_ROW_HEIGHT, lit);
                     if row.clicked() {
                         chosen = Some(menu.pick.unwrap_or(index));
+                    }
+                    if hovers(ui, row.rect) {
+                        menu.hovered = Some(index);
                     }
                     let still = egui::style::ScrollAnimation::none();
                     if menu.is_new && is_current {
@@ -6157,6 +6187,7 @@ mod ui_tests {
         menu: ValueMenu,
         chosen: Option<usize>,
         close: bool,
+        time: f64,
     }
 
     const MENU_ANCHOR: Rect = Rect::from_min_max(Pos2::new(100.0, 40.0), Pos2::new(400.0, 70.0));
@@ -6168,6 +6199,7 @@ mod ui_tests {
                 menu: ValueMenu::new(7),
                 chosen: None,
                 close: false,
+                time: 0.0,
             };
             test.frame(Vec::new());
             test.frame(Vec::new());
@@ -6175,7 +6207,9 @@ mod ui_tests {
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.01;
             let input = egui::RawInput {
+                time: Some(self.time),
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 700.0))),
                 events,
                 ..Default::default()
@@ -6206,6 +6240,12 @@ mod ui_tests {
             let top = MENU_ANCHOR.bottom() + 4.0 + 7.0;
             let pitch = MENU_ROW_HEIGHT + spacing;
             Pos2::new(200.0, top + pitch * index as f32 + MENU_ROW_HEIGHT / 2.0)
+        }
+
+        /// Lets the wheel come to rest.
+        fn rest(&mut self) {
+            self.time += 1.0;
+            self.frame(Vec::new());
         }
 
         fn point(&mut self, pos: Pos2) {
@@ -6240,10 +6280,10 @@ mod ui_tests {
     fn the_wheel_moves_the_pick_and_a_click_anywhere_in_the_list_takes_it() {
         use egui::MouseWheelUnit::{Line, Point};
         let mut test = MenuTest::open();
-        let pointer = MenuTest::entry(8);
+        let pointer = MenuTest::entry(2);
         test.point(pointer);
         test.wheel(Line, -1.0);
-        assert_eq!(test.menu.pick, Some(3), "one below the current value");
+        assert_eq!(test.menu.pick, Some(3), "one below the highlighted entry");
         test.wheel(Line, -2.0);
         test.wheel(Line, 1.0);
         assert_eq!(test.menu.pick, Some(4));
@@ -6256,6 +6296,7 @@ mod ui_tests {
         assert_eq!(test.menu.pick, Some(9), "stops at the end");
         test.wheel(Line, 1.0);
         // The hand is not perfectly steady.
+        test.rest();
         let pointer = pointer + Vec2::new(3.0, -4.0);
         test.point(pointer);
         assert_eq!(test.click(pointer), Some(8));
@@ -6278,10 +6319,38 @@ mod ui_tests {
     }
 
     #[test]
+    fn moving_the_mouse_while_the_wheel_turns_does_not_disturb_it() {
+        let mut test = MenuTest::open();
+        test.point(MenuTest::entry(4));
+        for (step, entry) in [4, 6, 3, 1].into_iter().enumerate() {
+            test.wheel(egui::MouseWheelUnit::Line, -1.0);
+            assert_eq!(test.menu.pick, Some(5 + step));
+            test.point(MenuTest::entry(entry));
+        }
+        // Not even when it slips off the list.
+        test.point(Pos2::new(700.0, 600.0));
+        test.wheel(egui::MouseWheelUnit::Line, -1.0);
+        assert_eq!(test.menu.pick, Some(9));
+    }
+
+    #[test]
+    fn the_wheel_goes_on_from_the_entry_the_mouse_was_moved_to() {
+        let mut test = MenuTest::open();
+        test.point(MenuTest::entry(4));
+        test.wheel(egui::MouseWheelUnit::Line, -3.0);
+        test.rest();
+        test.point(MenuTest::entry(1));
+        assert_eq!(test.menu.pick, None);
+        test.wheel(egui::MouseWheelUnit::Line, -1.0);
+        assert_eq!(test.menu.pick, Some(2));
+    }
+
+    #[test]
     fn moving_to_another_entry_takes_that_one() {
         let mut test = MenuTest::open();
         test.point(MenuTest::entry(8));
         test.wheel(egui::MouseWheelUnit::Line, -1.0);
+        test.rest();
         test.point(MenuTest::entry(1));
         assert_eq!(test.menu.pick, None);
         assert_eq!(test.click(MenuTest::entry(1)), Some(1));

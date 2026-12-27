@@ -1,0 +1,4 @@
+# Keep the executable independent of a separately installed Visual C++ redistributable.
+# Windows system APIs and NVIDIA's nvapi64.dll remain platform requirements.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

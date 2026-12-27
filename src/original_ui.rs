@@ -1,0 +1,6709 @@
+// nvoxide presentation layer.
+//
+// This module owns the whole window composition: custom undecorated window
+// chrome with the NVIDIA branding, the icon toolbar, the application chip
+// strip, the search/filter row, the two-tone settings list, the description
+// panel and the chip-styled footer. All driver/model behavior stays in
+// InspectorApp (app.rs); this file deliberately only renders state and turns
+// interactions into InspectorApp method calls / DriverCommands.
+//
+// NOTE: this file is `include!`d into `mod app` (see main.rs/build.rs), so the
+// imports and names of app.rs are in scope here and must not be re-imported.
+
+use std::sync::Arc;
+
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Frame, Id, Label, Margin, Pos2, Rect, Sense, Stroke,
+    TextStyle, Ui, UiBuilder, Vec2,
+};
+
+// ---------------------------------------------------------------------------
+// Palette
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub(crate) struct NpiTheme {
+    /// Near-black backdrop of the settings area.
+    pub window_bg: Color32,
+    /// Custom title bar band.
+    pub titlebar_bg: Color32,
+    /// Toolbar band.
+    pub toolbar_bg: Color32,
+    /// Footer band.
+    pub footer_bg: Color32,
+    /// Inputs, combos and chips.
+    pub input_bg: Color32,
+    pub input_bg_hover: Color32,
+    pub input_bg_open: Color32,
+    pub border: Color32,
+    pub border_strong: Color32,
+    /// Hovered settings row.
+    pub row_hover: Color32,
+    /// Selected settings row / description panel / footer chips.
+    pub panel_bg: Color32,
+    /// Dropdown popup surface.
+    pub popup_bg: Color32,
+    /// Window chrome in light mode keeps a dark band so the NVIDIA branding
+    /// stays consistent; `titlebar_text` is the readable color on that band.
+    pub titlebar_text: Color32,
+    /// Hover fill for the destructive close button (Windows convention).
+    pub close_hover: Color32,
+    pub text: Color32,
+    pub text_strong: Color32,
+    pub text_dim: Color32,
+    pub green: Color32,
+    pub green_dark: Color32,
+    pub blue: Color32,
+    pub gold: Color32,
+    pub red: Color32,
+}
+
+impl NpiTheme {
+    fn dark() -> Self {
+        Self {
+            window_bg: Color32::from_rgb(0x0F, 0x11, 0x15),
+            titlebar_bg: Color32::from_rgb(0x19, 0x1D, 0x23),
+            toolbar_bg: Color32::from_rgb(0x26, 0x2A, 0x33),
+            footer_bg: Color32::from_rgb(0x1A, 0x1D, 0x24),
+            input_bg: Color32::from_rgb(0x26, 0x2A, 0x33),
+            input_bg_hover: Color32::from_rgb(0x2E, 0x33, 0x3D),
+            input_bg_open: Color32::from_rgb(0x33, 0x39, 0x44),
+            border: Color32::from_rgb(0x35, 0x3A, 0x45),
+            border_strong: Color32::from_rgb(0x45, 0x4B, 0x58),
+            row_hover: Color32::from_rgb(0x1B, 0x20, 0x28),
+            panel_bg: Color32::from_rgb(0x35, 0x3A, 0x45),
+            popup_bg: Color32::from_rgb(0x1E, 0x23, 0x2B),
+            titlebar_text: Color32::from_rgb(0xF0, 0xF2, 0xF5),
+            close_hover: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+            text: Color32::from_rgb(0xA8, 0xB1, 0xC2),
+            text_strong: Color32::from_rgb(0xF0, 0xF2, 0xF5),
+            text_dim: Color32::from_rgb(0x86, 0x8E, 0x9C),
+            green: Color32::from_rgb(0x76, 0xB9, 0x00),
+            green_dark: Color32::from_rgb(0x13, 0x1D, 0x05),
+            blue: Color32::from_rgb(0x00, 0xA1, 0xFF),
+            gold: Color32::from_rgb(0xF0, 0xA4, 0x11),
+            red: Color32::from_rgb(0xE8, 0x60, 0x60),
+        }
+    }
+
+    fn midnight() -> Self {
+        Self {
+            window_bg: Color32::from_rgb(0x0D, 0x10, 0x17),
+            titlebar_bg: Color32::from_rgb(0x12, 0x16, 0x20),
+            toolbar_bg: Color32::from_rgb(0x1B, 0x21, 0x2E),
+            footer_bg: Color32::from_rgb(0x11, 0x15, 0x1E),
+            input_bg: Color32::from_rgb(0x1D, 0x24, 0x31),
+            input_bg_hover: Color32::from_rgb(0x24, 0x2C, 0x3B),
+            input_bg_open: Color32::from_rgb(0x29, 0x32, 0x42),
+            border: Color32::from_rgb(0x2C, 0x35, 0x45),
+            border_strong: Color32::from_rgb(0x3B, 0x46, 0x59),
+            row_hover: Color32::from_rgb(0x17, 0x1D, 0x29),
+            panel_bg: Color32::from_rgb(0x2C, 0x35, 0x45),
+            popup_bg: Color32::from_rgb(0x18, 0x1E, 0x2A),
+            titlebar_text: Color32::from_rgb(0xEC, 0xF0, 0xF7),
+            close_hover: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+            text: Color32::from_rgb(0xA3, 0xAF, 0xC5),
+            text_strong: Color32::from_rgb(0xEC, 0xF0, 0xF7),
+            text_dim: Color32::from_rgb(0x7E, 0x8A, 0xA0),
+            green: Color32::from_rgb(0x76, 0xB9, 0x00),
+            green_dark: Color32::from_rgb(0x12, 0x1C, 0x05),
+            blue: Color32::from_rgb(0x33, 0xA6, 0xFF),
+            gold: Color32::from_rgb(0xF0, 0xA4, 0x11),
+            red: Color32::from_rgb(0xE8, 0x60, 0x60),
+        }
+    }
+
+    fn slate_light() -> Self {
+        Self {
+            window_bg: Color32::from_rgb(0xF2, 0xF4, 0xF8),
+            titlebar_bg: Color32::from_rgb(0x2C, 0x33, 0x40),
+            toolbar_bg: Color32::from_rgb(0xE4, 0xE8, 0xEF),
+            footer_bg: Color32::from_rgb(0xE8, 0xEB, 0xF1),
+            input_bg: Color32::WHITE,
+            input_bg_hover: Color32::from_rgb(0xF6, 0xF7, 0xFA),
+            input_bg_open: Color32::from_rgb(0xEC, 0xEF, 0xF4),
+            border: Color32::from_rgb(0xC3, 0xC9, 0xD4),
+            border_strong: Color32::from_rgb(0x9A, 0xA3, 0xB2),
+            row_hover: Color32::from_rgb(0xE5, 0xE9, 0xF0),
+            panel_bg: Color32::from_rgb(0xDF, 0xE4, 0xEC),
+            popup_bg: Color32::WHITE,
+            titlebar_text: Color32::from_rgb(0xF2, 0xF4, 0xF8),
+            close_hover: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+            text: Color32::from_rgb(0x44, 0x4D, 0x5C),
+            text_strong: Color32::from_rgb(0x1A, 0x1F, 0x28),
+            text_dim: Color32::from_rgb(0x62, 0x6B, 0x7B),
+            green: Color32::from_rgb(0x5E, 0x94, 0x00),
+            green_dark: Color32::from_rgb(0x22, 0x2B, 0x0A),
+            blue: Color32::from_rgb(0x0A, 0x84, 0xD6),
+            gold: Color32::from_rgb(0xD9, 0x8E, 0x0A),
+            red: Color32::from_rgb(0xC4, 0x3E, 0x3E),
+        }
+    }
+
+    fn clean_white() -> Self {
+        Self {
+            window_bg: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+            titlebar_bg: Color32::from_rgb(0x21, 0x25, 0x2C),
+            toolbar_bg: Color32::from_rgb(0xEC, 0xEE, 0xF2),
+            footer_bg: Color32::from_rgb(0xF0, 0xF1, 0xF5),
+            input_bg: Color32::WHITE,
+            input_bg_hover: Color32::from_rgb(0xF8, 0xF9, 0xFB),
+            input_bg_open: Color32::from_rgb(0xEF, 0xF1, 0xF5),
+            border: Color32::from_rgb(0xD0, 0xD5, 0xDD),
+            border_strong: Color32::from_rgb(0xA8, 0xB0, 0xBD),
+            row_hover: Color32::from_rgb(0xEA, 0xED, 0xF2),
+            panel_bg: Color32::from_rgb(0xE4, 0xE7, 0xED),
+            popup_bg: Color32::WHITE,
+            titlebar_text: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+            close_hover: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+            text: Color32::from_rgb(0x3C, 0x44, 0x52),
+            text_strong: Color32::from_rgb(0x15, 0x19, 0x20),
+            text_dim: Color32::from_rgb(0x66, 0x6E, 0x7C),
+            green: Color32::from_rgb(0x5E, 0x94, 0x00),
+            green_dark: Color32::from_rgb(0x1F, 0x28, 0x08),
+            blue: Color32::from_rgb(0x0A, 0x84, 0xD6),
+            gold: Color32::from_rgb(0xD9, 0x8E, 0x0A),
+            red: Color32::from_rgb(0xC4, 0x3E, 0x3E),
+        }
+    }
+
+    fn by_name(name: &str) -> Self {
+        match name {
+            "MidnightTheme.xaml" => Self::midnight(),
+            "SlateLightTheme.xaml" => Self::slate_light(),
+            "CleanWhiteTheme.xaml" => Self::clean_white(),
+            _ => Self::dark(),
+        }
+    }
+
+    fn is_dark(&self) -> bool {
+        self.window_bg.r() < 128
+    }
+}
+
+/// Display density, mirroring upstream's `ThemeManager.ApplyDensity`:
+/// Compact halves the list/group paddings relative to Modern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Density {
+    Modern,
+    Compact,
+}
+
+impl Density {
+    pub(crate) fn from_settings(raw: &str) -> Self {
+        if crate::settings::DisplayDensity::parse(raw).is_compact() {
+            Self::Compact
+        } else {
+            Self::Modern
+        }
+    }
+
+    /// Convenience: density for the currently persisted settings.
+    pub(crate) fn current() -> Self {
+        // `apply_upstream_theme_by_name` reloads from disk for the same
+        // reason: settings are the single source of truth and callers that
+        // already hold them use `apply_upstream_theme` instead.
+        Self::from_settings(&crate::settings::UserSettings::load().display_density)
+    }
+
+    pub(crate) fn is_compact(self) -> bool {
+        matches!(self, Self::Compact)
+    }
+
+    /// Row height of the virtualized settings list.
+    pub(crate) fn row_height(self) -> f32 {
+        match self {
+            Self::Modern => 30.0,
+            Self::Compact => 26.0,
+        }
+    }
+
+    /// Group header height in the virtualized settings list.
+    pub(crate) fn header_height(self) -> f32 {
+        match self {
+            Self::Modern => 30.0,
+            Self::Compact => 24.0,
+        }
+    }
+
+    /// Body text size of setting rows.
+    pub(crate) fn row_font(self) -> f32 {
+        match self {
+            Self::Modern => 14.5,
+            Self::Compact => 13.0,
+        }
+    }
+
+    /// Hex column text size of setting rows.
+    pub(crate) fn hex_font(self) -> f32 {
+        match self {
+            Self::Modern => 13.5,
+            Self::Compact => 12.5,
+        }
+    }
+
+    /// Toolbar band height.
+    pub(crate) fn toolbar_height(self) -> f32 {
+        match self {
+            Self::Modern => 46.0,
+            Self::Compact => 38.0,
+        }
+    }
+
+    /// Search row height.
+    pub(crate) fn search_height(self) -> f32 {
+        match self {
+            Self::Modern => 50.0,
+            Self::Compact => 42.0,
+        }
+    }
+
+    /// Application chip height.
+    pub(crate) fn chip_height(self) -> f32 {
+        match self {
+            Self::Modern => 30.0,
+            Self::Compact => 24.0,
+        }
+    }
+}
+
+/// Applies a named theme plus the persisted display density to the whole egui
+/// style: widget visuals, spacing and the text styles used throughout the
+/// presentation layer.
+pub(crate) fn apply_upstream_theme_by_name(ctx: egui::Context, theme: &str) {
+    apply_upstream_theme(ctx, theme, Density::current());
+}
+
+/// Same as `apply_upstream_theme_by_name` but with an explicit density, used
+/// when the caller already holds the settings (avoids re-reading the file).
+pub(crate) fn apply_upstream_theme(ctx: egui::Context, theme: &str, density: Density) {
+    let theme = NpiTheme::by_name(theme);
+    install_fonts(&ctx);
+
+    let mut style = (*ctx.global_style()).clone();
+    let visuals = &mut style.visuals;
+    // Start from egui's matching base, so everything not set below fits the theme.
+    *visuals = if theme.is_dark() {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.panel_fill = theme.window_bg;
+    visuals.window_fill = theme.popup_bg;
+    visuals.extreme_bg_color = theme.input_bg;
+    visuals.faint_bg_color = theme.toolbar_bg;
+    visuals.selection.bg_fill = theme.green.gamma_multiply(0.35);
+    visuals.selection.stroke = Stroke::new(1.0, theme.green);
+    visuals.hyperlink_color = theme.blue;
+    visuals.override_text_color = Some(theme.text);
+    visuals.window_stroke = Stroke::new(1.0, theme.border);
+    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.window_shadow = egui::Shadow::NONE;
+    visuals.widgets.noninteractive.bg_fill = theme.toolbar_bg;
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, theme.text);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, theme.border);
+    visuals.widgets.inactive.bg_fill = theme.input_bg;
+    visuals.widgets.inactive.weak_bg_fill = theme.input_bg;
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, theme.text);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme.border);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.hovered.bg_fill = theme.input_bg_hover;
+    visuals.widgets.hovered.weak_bg_fill = theme.input_bg_hover;
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, theme.text_strong);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme.border_strong);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.active.bg_fill = theme.input_bg_open;
+    visuals.widgets.active.weak_bg_fill = theme.input_bg_open;
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, theme.text_strong);
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.open.bg_fill = theme.input_bg_open;
+    // Also the title bar of dialogs.
+    visuals.widgets.open.weak_bg_fill = theme.input_bg_open;
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, theme.text_strong);
+    visuals.widgets.open.corner_radius = CornerRadius::same(6);
+    visuals.text_cursor.stroke.color = theme.text_strong;
+
+    style.spacing.item_spacing = if density.is_compact() {
+        Vec2::new(4.0, 2.0)
+    } else {
+        Vec2::new(6.0, 4.0)
+    };
+    style.spacing.button_padding = if density.is_compact() {
+        Vec2::new(8.0, 3.0)
+    } else {
+        Vec2::new(10.0, 5.0)
+    };
+    style.spacing.interact_size.y = if density.is_compact() { 22.0 } else { 26.0 };
+    style.spacing.menu_margin = Margin {
+        left: 6,
+        right: 6,
+        top: 6,
+        bottom: 6,
+    };
+    style.spacing.menu_spacing = if density.is_compact() { 1.0 } else { 2.0 };
+    style.spacing.scroll.bar_inner_margin = 4.0;
+    // Keeps the scrollbar clear of the window-edge resize zone, so dragging it
+    // never starts a window resize.
+    style.spacing.scroll.bar_outer_margin = 9.0;
+    style.spacing.scroll.bar_width = 10.0;
+    style.spacing.scroll.handle_min_length = 32.0;
+    style.spacing.scroll.floating = true;
+
+    style.text_styles = std::collections::BTreeMap::from([
+        (
+            TextStyle::Body,
+            FontId::new(14.0, egui::FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Button,
+            FontId::new(13.5, egui::FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(11.5, egui::FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Heading,
+            FontId::new(17.0, egui::FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(12.5, egui::FontFamily::Monospace),
+        ),
+        (
+            TextStyle::Name("Bold".into()),
+            FontId::new(14.0, egui::FontFamily::Name("Bold".into())),
+        ),
+        (
+            TextStyle::Name("BoldSmall".into()),
+            FontId::new(12.0, egui::FontFamily::Name("Bold".into())),
+        ),
+        (
+            TextStyle::Name("Title".into()),
+            FontId::new(15.0, egui::FontFamily::Name("Bold".into())),
+        ),
+        (
+            TextStyle::Name("BoldMono".into()),
+            FontId::new(12.5, egui::FontFamily::Name("MonoBold".into())),
+        ),
+    ]);
+
+    crate::text_rendering::TextRendering::from_system().apply(&mut style.visuals.text_options);
+
+    ctx.set_global_style(style);
+}
+
+/// Registers Segoe UI / Consolas when available (native Windows look) with the
+/// egui defaults kept as glyph fallback (emoji, box drawing, ...).
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let families = [
+        ("segoe_ui", "C:\\Windows\\Fonts\\segoeui.ttf"),
+        ("segoe_ui_bold", "C:\\Windows\\Fonts\\segoeuib.ttf"),
+        ("segoe_ui_semilight", "C:\\Windows\\Fonts\\segoeuisl.ttf"),
+        ("consolas", "C:\\Windows\\Fonts\\consola.ttf"),
+        ("consolas_bold", "C:\\Windows\\Fonts\\consolab.ttf"),
+    ];
+    for (name, path) in families {
+        if fonts.font_data.contains_key(name) {
+            continue;
+        }
+        if let Ok(data) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(data)));
+        }
+    }
+    let has = |fonts: &egui::FontDefinitions, name: &str| fonts.font_data.contains_key(name);
+    if has(&fonts, "segoe_ui") {
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe_ui".into());
+    }
+    if has(&fonts, "consolas") {
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "consolas".into());
+    }
+    if has(&fonts, "segoe_ui_bold") {
+        let family = fonts
+            .families
+            .entry(egui::FontFamily::Name("Bold".into()))
+            .or_default();
+        family.push("segoe_ui_bold".into());
+        family.push("segoe_ui".into());
+    }
+    if has(&fonts, "consolas_bold") {
+        let family = fonts
+            .families
+            .entry(egui::FontFamily::Name("MonoBold".into()))
+            .or_default();
+        family.push("consolas_bold".into());
+        family.push("consolas".into());
+    }
+    ctx.set_fonts(fonts);
+}
+
+// ---------------------------------------------------------------------------
+// Embedded bitmap assets (generated by tools/make_icon.py)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct Assets {
+    /// The application icon.
+    logo: Option<egui::TextureHandle>,
+    /// Marks values and profiles that NVIDIA predefines.
+    predefined: Option<egui::TextureHandle>,
+    globe: Option<egui::TextureHandle>,
+    person: Option<egui::TextureHandle>,
+    gear: Option<egui::TextureHandle>,
+}
+
+fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let decoded = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let size = [decoded.width() as usize, decoded.height() as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw());
+    Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
+}
+
+impl Assets {
+    fn load(ctx: &egui::Context) -> Self {
+        Self {
+            logo: load_png_texture(ctx, "app-icon", crate::EMBEDDED_APP_ICON_PNG),
+            predefined: load_png_texture(
+                ctx,
+                "icon-predefined",
+                crate::EMBEDDED_ICON_PREDEFINED_PNG,
+            ),
+            globe: load_png_texture(ctx, "npi-globe", crate::EMBEDDED_ICON_GLOBE_PNG),
+            person: load_png_texture(ctx, "npi-person", crate::EMBEDDED_ICON_PERSON_PNG),
+            gear: load_png_texture(ctx, "npi-gear", crate::EMBEDDED_ICON_GEAR_PNG),
+        }
+    }
+
+    fn draw(
+        &self,
+        which: &Option<egui::TextureHandle>,
+        ui: &Ui,
+        rect: Rect,
+        tint: Option<Color32>,
+    ) {
+        if let Some(texture) = which {
+            ui.painter().image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                tint.unwrap_or(Color32::WHITE),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vector icons (painter primitives)
+// ---------------------------------------------------------------------------
+
+mod icons {
+    use super::*;
+
+    fn stroke(radius: f32, color: Color32) -> Stroke {
+        Stroke::new(radius, color)
+    }
+
+    fn center(r: Rect) -> Pos2 {
+        r.center()
+    }
+
+    /// Sampled arc polyline; used for the circular refresh/undo glyphs.
+    fn arc_points(cx: Pos2, radius: f32, from_deg: f32, to_deg: f32) -> Vec<Pos2> {
+        let steps = 24;
+        (0..=steps)
+            .map(|i| {
+                let angle = (from_deg + (to_deg - from_deg) * i as f32 / steps as f32).to_radians();
+                Pos2::new(cx.x + angle.cos() * radius, cx.y + angle.sin() * radius)
+            })
+            .collect()
+    }
+
+    pub fn eye(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.5, c);
+        let cx = center(r);
+        let rx = r.width() * 0.46;
+        let ry = r.height() * 0.32;
+        // Two bezier halves forming the eye outline.
+        let shape = egui::Shape::from(egui::epaint::CubicBezierShape::from_points_stroke(
+            [
+                Pos2::new(cx.x - rx, cx.y),
+                Pos2::new(cx.x - rx * 0.5, cx.y - ry),
+                Pos2::new(cx.x + rx * 0.5, cx.y - ry),
+                Pos2::new(cx.x + rx, cx.y),
+            ],
+            false,
+            Color32::TRANSPARENT,
+            s,
+        ));
+        p.add(shape);
+        let shape = egui::Shape::from(egui::epaint::CubicBezierShape::from_points_stroke(
+            [
+                Pos2::new(cx.x + rx, cx.y),
+                Pos2::new(cx.x + rx * 0.5, cx.y + ry),
+                Pos2::new(cx.x - rx * 0.5, cx.y + ry),
+                Pos2::new(cx.x - rx, cx.y),
+            ],
+            false,
+            Color32::TRANSPARENT,
+            s,
+        ));
+        p.add(shape);
+        p.circle_stroke(cx, r.height() * 0.16, s);
+    }
+
+    pub fn plus_box(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.5, c);
+        let inner = Rect::from_center_size(center(r), Vec2::splat(r.height() * 0.76));
+        p.rect_stroke(inner, 3.0, s, egui::StrokeKind::Inside);
+        let cx = center(inner);
+        let arm = inner.width() * 0.24;
+        p.line_segment(
+            [Pos2::new(cx.x - arm, cx.y), Pos2::new(cx.x + arm, cx.y)],
+            s,
+        );
+        p.line_segment(
+            [Pos2::new(cx.x, cx.y - arm), Pos2::new(cx.x, cx.y + arm)],
+            s,
+        );
+    }
+
+    pub fn trash(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.5, c);
+        let cx = center(r);
+        let w = r.width() * 0.6;
+        let lid = r.top() + r.height() * 0.28;
+        let body = Rect::from_min_max(
+            Pos2::new(cx.x - w / 2.0, lid),
+            Pos2::new(cx.x + w / 2.0, r.bottom() - r.height() * 0.10),
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx.x - r.width() * 0.16, r.top() + r.height() * 0.14),
+                Pos2::new(cx.x + r.width() * 0.16, r.top() + r.height() * 0.14),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx.x, r.top() + r.height() * 0.14),
+                Pos2::new(cx.x, lid),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx.x - w / 2.0 - 2.5, lid),
+                Pos2::new(cx.x + w / 2.0 + 2.5, lid),
+            ],
+            s,
+        );
+        p.rect_stroke(body, 2.5, s, egui::StrokeKind::Inside);
+        for dx in [-w * 0.22, 0.0, w * 0.22] {
+            p.line_segment(
+                [
+                    Pos2::new(cx.x + dx, body.top() + body.height() * 0.24),
+                    Pos2::new(cx.x + dx, body.bottom() - body.height() * 0.14),
+                ],
+                s,
+            );
+        }
+    }
+
+    pub fn copy(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.5, c);
+        let h = r.height() * 0.62;
+        let back = Rect::from_min_max(
+            Pos2::new(r.left() + r.width() * 0.16, r.top() + r.height() * 0.06),
+            Pos2::new(
+                r.left() + r.width() * 0.16 + h * 0.85,
+                r.top() + r.height() * 0.06 + h * 0.85,
+            ),
+        );
+        p.rect_stroke(back, 2.5, s, egui::StrokeKind::Inside);
+        let front = Rect::from_min_max(
+            Pos2::new(
+                r.right() - h * 0.85 - r.width() * 0.04,
+                r.bottom() - h - r.height() * 0.04,
+            ),
+            Pos2::new(r.right() - r.width() * 0.04, r.bottom() - r.height() * 0.04),
+        );
+        p.rect_filled(front, 2.5, Color32::TRANSPARENT);
+        p.rect_stroke(front, 2.5, s, egui::StrokeKind::Inside);
+    }
+
+    pub fn bits(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.2, c);
+        let cell = r.height() * 0.30;
+        let gap = cell * 0.35;
+        let total_w = cell * 4.0 + gap * 3.0;
+        let start_x = center(r).x - total_w / 2.0;
+        for (row, y) in [center(r).y - cell - gap * 0.5, center(r).y + gap * 0.5]
+            .into_iter()
+            .enumerate()
+        {
+            let _ = row;
+            for (i, filled) in [true, false, false, true].into_iter().enumerate() {
+                let rect = Rect::from_min_size(
+                    Pos2::new(start_x + i as f32 * (cell + gap), y),
+                    Vec2::splat(cell),
+                );
+                if filled {
+                    p.rect_filled(rect, 1.5, c);
+                } else {
+                    p.rect_stroke(rect, 1.5, s, egui::StrokeKind::Inside);
+                }
+            }
+        }
+    }
+
+    pub fn export(p: &egui::Painter, r: Rect, c: Color32) {
+        tray_arrow(p, r, c, true);
+    }
+
+    pub fn import(p: &egui::Painter, r: Rect, c: Color32) {
+        tray_arrow(p, r, c, false);
+    }
+
+    fn tray_arrow(p: &egui::Painter, r: Rect, c: Color32, up: bool) {
+        let s = stroke(1.5, c);
+        let cx = center(r).x;
+        let tray_top = r.bottom() - r.height() * 0.30;
+        let tray_w = r.width() * 0.72;
+        let tray_h = r.height() * 0.26;
+        p.line_segment(
+            [
+                Pos2::new(cx - tray_w / 2.0, tray_top),
+                Pos2::new(cx - tray_w / 2.0, tray_top + tray_h),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx - tray_w / 2.0, tray_top + tray_h),
+                Pos2::new(cx + tray_w / 2.0, tray_top + tray_h),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx + tray_w / 2.0, tray_top + tray_h),
+                Pos2::new(cx + tray_w / 2.0, tray_top),
+            ],
+            s,
+        );
+        let shaft_top = r.top() + r.height() * (if up { 0.14 } else { 0.34 });
+        let shaft_bottom = r.top() + r.height() * (if up { 0.54 } else { 0.72 });
+        p.line_segment([Pos2::new(cx, shaft_top), Pos2::new(cx, shaft_bottom)], s);
+        let head = r.height() * 0.12;
+        if up {
+            p.line_segment(
+                [
+                    Pos2::new(cx - head, shaft_top + head),
+                    Pos2::new(cx, shaft_top),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(cx + head, shaft_top + head),
+                    Pos2::new(cx, shaft_top),
+                ],
+                s,
+            );
+        } else {
+            p.line_segment(
+                [
+                    Pos2::new(cx - head, shaft_bottom - head),
+                    Pos2::new(cx, shaft_bottom),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(cx + head, shaft_bottom - head),
+                    Pos2::new(cx, shaft_bottom),
+                ],
+                s,
+            );
+        }
+    }
+
+    pub fn refresh(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.6, c);
+        let cx = center(r);
+        let rad = r.height() * 0.38;
+        // Two clockwise arcs, each ending in an arrow head along its tangent.
+        for (from, to) in [(200.0_f32, 335.0_f32), (20.0, 155.0)] {
+            p.add(egui::Shape::line(arc_points(cx, rad, from, to), s));
+            let end = to.to_radians();
+            let tip = Pos2::new(cx.x + end.cos() * rad, cx.y + end.sin() * rad);
+            arrow_head(p, tip, to + 90.0, c, 1.6);
+        }
+    }
+
+    pub fn undo(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.7, c);
+        // Horizontal stroke into a clockwise quarter arc, arrowhead at the tip.
+        let tip = Pos2::new(
+            r.left() + r.width() * 0.08,
+            r.center().y - r.height() * 0.20,
+        );
+        let top = Pos2::new(r.center().x - r.width() * 0.02, tip.y);
+        p.line_segment([tip, top], s);
+        let rad = r.height() * 0.30;
+        let arc_center = Pos2::new(top.x, top.y + rad);
+        p.add(egui::Shape::line(
+            arc_points(arc_center, rad, -90.0, 15.0),
+            s,
+        ));
+        arrow_head(p, tip, 190.0, c, 1.7);
+    }
+
+    fn arrow_head(p: &egui::Painter, tip: Pos2, angle_deg: f32, c: Color32, radius: f32) {
+        let s = stroke(radius, c);
+        let a = angle_deg.to_radians();
+        let dir = Vec2::new(a.cos(), a.sin());
+        let side = Vec2::new(-dir.y, dir.x);
+        let left = tip - dir * radius * 2.6 + side * radius * 1.6;
+        let right = tip - dir * radius * 2.6 - side * radius * 1.6;
+        p.line_segment([left, tip], s);
+        p.line_segment([right, tip], s);
+    }
+
+    pub fn check(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(2.2, c);
+        let a = Pos2::new(r.left() + r.width() * 0.14, center(r).y + r.height() * 0.04);
+        let b = Pos2::new(
+            r.center().x - r.width() * 0.04,
+            r.bottom() - r.height() * 0.22,
+        );
+        let d = Pos2::new(r.right() - r.width() * 0.10, r.top() + r.height() * 0.18);
+        p.line_segment([a, b], s);
+        p.line_segment([b, d], s);
+    }
+
+    pub fn magnifier(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.6, c);
+        let rad = r.height() * 0.28;
+        let glass = Pos2::new(r.left() + r.width() * 0.38, r.top() + r.height() * 0.38);
+        p.circle_stroke(glass, rad, s);
+        let handle_out = Pos2::new(r.right() - r.width() * 0.12, r.bottom() - r.height() * 0.12);
+        p.line_segment([glass + Vec2::new(rad * 0.72, rad * 0.72), handle_out], s);
+    }
+
+    pub fn chevron_down(p: &egui::Painter, r: Rect, c: Color32) {
+        let tip = Pos2::new(center(r).x, r.bottom() - r.height() * 0.22);
+        let w = r.width() * 0.28;
+        let top = tip.y - r.height() * 0.38;
+        p.add(egui::Shape::convex_polygon(
+            vec![tip, Pos2::new(tip.x - w, top), Pos2::new(tip.x + w, top)],
+            c,
+            Stroke::NONE,
+        ));
+    }
+
+    pub fn chevron_up(p: &egui::Painter, r: Rect, c: Color32) {
+        let tip = Pos2::new(center(r).x, r.top() + r.height() * 0.22);
+        let w = r.width() * 0.28;
+        let bottom = tip.y + r.height() * 0.38;
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                tip,
+                Pos2::new(tip.x - w, bottom),
+                Pos2::new(tip.x + w, bottom),
+            ],
+            c,
+            Stroke::NONE,
+        ));
+    }
+
+    /// Funnel glyph for the source-filter flyout button.
+    pub fn filter(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.5, c);
+        let top = r.top() + r.height() * 0.22;
+        let left = r.left() + r.width() * 0.14;
+        let right = r.right() - r.width() * 0.14;
+        let cx = center(r).x;
+        let waist = r.top() + r.height() * 0.58;
+        p.line_segment([Pos2::new(left, top), Pos2::new(right, top)], s);
+        p.line_segment(
+            [
+                Pos2::new(left, top),
+                Pos2::new(cx - r.width() * 0.09, waist),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(right, top),
+                Pos2::new(cx + r.width() * 0.09, waist),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx - r.width() * 0.09, waist),
+                Pos2::new(cx - r.width() * 0.09, r.bottom() - r.height() * 0.14),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx + r.width() * 0.09, waist),
+                Pos2::new(cx + r.width() * 0.09, r.bottom() - r.height() * 0.26),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx - r.width() * 0.09, r.bottom() - r.height() * 0.14),
+                Pos2::new(cx + r.width() * 0.09, r.bottom() - r.height() * 0.26),
+            ],
+            s,
+        );
+    }
+
+    pub fn star(p: &egui::Painter, r: Rect, c: Color32, filled: bool) {
+        let cx = center(r);
+        let outer = r.height() * 0.48;
+        let inner = outer * 0.42;
+        let mut points = Vec::with_capacity(10);
+        for i in 0..10 {
+            let angle = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
+            let radius = if i % 2 == 0 { outer } else { inner };
+            points.push(Pos2::new(
+                cx.x + (angle.cos() as f32) * radius,
+                cx.y + (angle.sin() as f32) * radius,
+            ));
+        }
+        if filled {
+            p.add(egui::Shape::convex_polygon(points, c, Stroke::NONE));
+        } else {
+            p.add(egui::Shape::convex_polygon(
+                points,
+                Color32::TRANSPARENT,
+                stroke(1.3, c),
+            ));
+        }
+    }
+
+    /// The little green "space invader" glyph used on application chips.
+    pub fn invader(p: &egui::Painter, r: Rect, c: Color32) {
+        const PATTERN: [[bool; 11]; 8] = [
+            [
+                false, false, true, false, false, false, false, false, true, false, false,
+            ],
+            [
+                false, false, false, true, false, false, false, true, false, false, false,
+            ],
+            [
+                false, false, true, true, true, true, true, true, true, false, false,
+            ],
+            [
+                false, true, true, false, true, true, true, false, true, true, false,
+            ],
+            [
+                true, true, true, true, true, true, true, true, true, true, true,
+            ],
+            [
+                true, false, true, true, true, true, true, true, true, false, true,
+            ],
+            [
+                true, false, true, false, false, false, false, false, true, false, true,
+            ],
+            [
+                false, false, false, true, true, false, true, true, false, false, false,
+            ],
+        ];
+        let cell = (r.height() / 8.0).min(r.width() / 11.0);
+        let origin = Pos2::new(center(r).x - cell * 5.5, center(r).y - cell * 4.0);
+        for (y, row) in PATTERN.iter().enumerate() {
+            for (x, on) in row.iter().enumerate() {
+                if *on {
+                    p.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(origin.x + x as f32 * cell, origin.y + y as f32 * cell),
+                            Vec2::splat(cell * 0.92),
+                        ),
+                        0.5,
+                        c,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn half_circle(p: &egui::Painter, r: Rect, c: Color32) {
+        let cx = center(r);
+        let rad = r.height() * 0.46;
+        // Outline plus filled right half: the usual contrast/theme symbol.
+        p.circle_stroke(cx, rad, stroke(1.4, c));
+        p.add(egui::Shape::convex_polygon(
+            arc_points(cx, rad, -90.0, 90.0),
+            c,
+            Stroke::NONE,
+        ));
+    }
+
+    pub fn info(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.4, c);
+        let cx = center(r);
+        p.circle_stroke(cx, r.height() * 0.42, s);
+        p.circle_filled(Pos2::new(cx.x, cx.y - r.height() * 0.20), 1.4, c);
+        p.line_segment(
+            [
+                Pos2::new(cx.x, cx.y - r.height() * 0.02),
+                Pos2::new(cx.x, cx.y + r.height() * 0.26),
+            ],
+            stroke(1.8, c),
+        );
+    }
+
+    pub fn minus(p: &egui::Painter, r: Rect, c: Color32) {
+        p.line_segment(
+            [
+                Pos2::new(center(r).x - r.width() * 0.24, center(r).y),
+                Pos2::new(center(r).x + r.width() * 0.24, center(r).y),
+            ],
+            stroke(1.5, c),
+        );
+    }
+
+    pub fn maximize(p: &egui::Painter, r: Rect, c: Color32) {
+        let inner = Rect::from_center_size(center(r), Vec2::splat(r.height() * 0.78));
+        p.rect_stroke(inner, 1.0, stroke(1.2, c), egui::StrokeKind::Inside);
+    }
+
+    pub fn restore(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.2, c);
+        let front = Rect::from_min_size(
+            Pos2::new(r.left() + r.width() * 0.10, r.top() + r.height() * 0.30),
+            Vec2::splat(r.height() * 0.60),
+        );
+        p.rect_stroke(front, 1.0, s, egui::StrokeKind::Inside);
+        // Only the part of the back window that sticks out behind the front one.
+        let offset = r.height() * 0.20;
+        p.add(egui::Shape::line(
+            vec![
+                Pos2::new(front.left() + offset, front.top() - 1.0),
+                Pos2::new(front.left() + offset, front.top() - offset),
+                Pos2::new(front.right() + offset, front.top() - offset),
+                Pos2::new(front.right() + offset, front.bottom() - offset),
+                Pos2::new(front.right() + 1.0, front.bottom() - offset),
+            ],
+            s,
+        ));
+    }
+
+    pub fn close_x(p: &egui::Painter, r: Rect, c: Color32) {
+        let s = stroke(1.5, c);
+        let arm = r.height() * 0.24;
+        let cx = center(r);
+        p.line_segment(
+            [
+                Pos2::new(cx.x - arm, cx.y - arm),
+                Pos2::new(cx.x + arm, cx.y + arm),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(cx.x + arm, cx.y - arm),
+                Pos2::new(cx.x - arm, cx.y + arm),
+            ],
+            s,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App wrapper
+// ---------------------------------------------------------------------------
+
+pub struct OriginalInspectorApp {
+    inner: InspectorApp,
+    assets: Assets,
+    /// (metadata generation the text was built for, the footer chip text).
+    known_settings_cache: (Option<u64>, String),
+    /// Text the free-form value editor started from, keyed by setting id.
+    /// Snapshotted when editing begins (fresh buffer, another row, or the
+    /// field regaining focus) — never per frame, or click-away would compare
+    /// against the text being typed and silently discard it.
+    free_edit_original: Option<(u32, String)>,
+}
+
+impl OriginalInspectorApp {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_forwarding(
+        cc: &eframe::CreationContext<'_>,
+        startup_imports: Vec<PathBuf>,
+        show_only_csn: bool,
+        skip_scan: bool,
+        mock: bool,
+        forwarded: Option<std::sync::mpsc::Receiver<ForwardedPayload>>,
+        startup_import_mode: Option<ImportMode>,
+    ) -> Self {
+        let mut inner = InspectorApp::new_with_forwarding(
+            cc,
+            startup_imports,
+            show_only_csn,
+            skip_scan,
+            mock,
+            forwarded,
+            startup_import_mode,
+        );
+        apply_upstream_theme_by_name(cc.egui_ctx.clone(), &inner.settings.theme);
+        // Restore the persisted window geometry via viewport commands on the
+        // first frame (eframe's own window persistence is disabled).
+        if inner.settings.window_width > 200 && inner.settings.window_height > 200 {
+            let maximized = inner
+                .settings
+                .window_state
+                .eq_ignore_ascii_case("Maximized");
+            inner.pending_geometry = Some((
+                egui::Vec2::new(
+                    inner.settings.window_left as f32,
+                    inner.settings.window_top as f32,
+                ),
+                egui::Vec2::new(
+                    inner.settings.window_width as f32,
+                    inner.settings.window_height as f32,
+                ),
+                maximized,
+            ));
+        }
+        // Debug/automation hook: start with the profile picker open.
+        if std::env::var_os("NPI_DEBUG_OPEN_PICKER").is_some() {
+            inner.profile_picker_open = true;
+            inner.profile_pick_index = 0;
+        }
+        // Debug/automation hook: auto-select the first visible setting.
+        if std::env::var_os("NPI_DEBUG_SELECT_FIRST").is_some() {
+            inner.auto_select_first_setting = true;
+        }
+        Self {
+            inner,
+            assets: Assets::load(&cc.egui_ctx),
+            known_settings_cache: (None, String::new()),
+            free_edit_original: None,
+        }
+    }
+
+    fn theme(&self) -> NpiTheme {
+        NpiTheme::by_name(&self.inner.settings.theme)
+    }
+
+    fn density(&self) -> Density {
+        Density::from_settings(&self.inner.settings.display_density)
+    }
+
+    /// Re-applies theme + density after either changed, and persists.
+    fn apply_appearance(&mut self, ctx: &egui::Context) {
+        let density = Density::from_settings(&self.inner.settings.display_density);
+        apply_upstream_theme(ctx.clone(), &self.inner.settings.theme, density);
+        self.inner.dirty_settings = true;
+    }
+}
+
+impl eframe::App for OriginalInspectorApp {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        self.inner.poll_driver(&ctx);
+        self.inner.expire_outgoing(&ctx);
+        self.inner.poll_update_check();
+        self.inner.handle_shortcuts(&ctx);
+        self.inner.handle_window_edge_resize(&ctx);
+        self.inner.capture_viewport_state(&ctx);
+        self.show_upstream(&ctx, root);
+        self.inner.show_resize_cursor(&ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(
+            storage,
+            PERSIST_KEY,
+            &SessionState {
+                dark_mode_hint: true,
+            },
+        );
+        self.inner.persist_window_geometry();
+    }
+
+    /// Scroll positions and focus are session state; the persisted
+    /// configuration lives in settings.xml like the original application.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+}
+
+impl OriginalInspectorApp {
+    fn show_upstream(&mut self, ctx: &egui::Context, root: &mut egui::Ui) {
+        let theme = self.theme();
+        self.inner.handle_dropped_files(ctx);
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(theme.window_bg))
+            .show(root, |ui| {
+                // Claims its strip at the window bottom first, so nothing above
+                // can push it out of the window.
+                self.footer(ui);
+                self.title_bar(ui, ctx);
+                self.elevation_banner(ui);
+                self.action_strip(ui);
+                // During a switch the previous profile stays visible here.
+                let outgoing = self.inner.swap_outgoing();
+                self.applications_strip(ui);
+                self.search_strip(ui);
+                // Upstream hides the description block entirely when there is
+                // nothing to show, so the list gets the space back.
+                let description = self.selected_description();
+                if outgoing {
+                    // Look unchanged, but take no edits.
+                    ui.visuals_mut().disabled_alpha = 1.0;
+                    ui.disable();
+                }
+                self.settings_area(ui, description.is_some());
+                if let Some(description) = description {
+                    self.description_pane(ui, description);
+                }
+                if outgoing {
+                    self.inner.swap_outgoing();
+                }
+            });
+
+        self.dialogs(ctx);
+        if self.inner.dirty_settings {
+            self.inner.save_settings();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Title bar
+    // ------------------------------------------------------------------
+
+    fn title_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let theme = self.theme();
+        let height = 56.0;
+        let (rect, resp) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), height),
+            Sense::click_and_drag(),
+        );
+        let painter = &ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme.titlebar_bg);
+
+        // Window dragging + double-click maximize on the empty title bar area.
+        if resp.drag_started() && !self.inner.resize_active {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if resp.double_clicked() {
+            self.toggle_maximized(ui);
+        }
+
+        let mut cursor = rect.left() + 16.0;
+
+        // Application icon + product title.
+        if self.assets.logo.is_some() {
+            let size = Vec2::splat(30.0);
+            let logo_rect =
+                Rect::from_min_size(Pos2::new(cursor, rect.center().y - size.y / 2.0), size);
+            self.assets.draw(&self.assets.logo, ui, logo_rect, None);
+            cursor = logo_rect.right() + 12.0;
+        }
+        painter.text(
+            Pos2::new(cursor, rect.center().y),
+            Align2::LEFT_CENTER,
+            "nvoxide",
+            FontId::new(15.5, egui::FontFamily::Name("Bold".into())),
+            theme.titlebar_text,
+        );
+        cursor += 120.0;
+
+        // Center cluster: globe (jump to the global profile), profile picker,
+        // add-app. Upstream hosts these in the title bar's centered content, so
+        // they stay centered in the window at every width, maximized included.
+        let right_reserved = 300.0;
+        let side_btn = 32.0;
+        let gap = 6.0;
+        let left_limit = cursor + 8.0;
+        let right_limit = rect.right() - right_reserved;
+        let available = (right_limit - left_limit - side_btn * 2.0 - gap * 2.0).max(180.0);
+        let combo_w = available.min(420.0);
+        let cluster_w = side_btn * 2.0 + gap * 2.0 + combo_w;
+        let cluster_x = (rect.center().x - cluster_w / 2.0)
+            .max(left_limit)
+            .min((right_limit - cluster_w).max(left_limit));
+
+        let globe_rect = Rect::from_min_size(
+            Pos2::new(cluster_x, rect.center().y - 16.0),
+            Vec2::splat(side_btn),
+        );
+        let combo_rect = Rect::from_min_size(
+            Pos2::new(globe_rect.right() + gap, rect.center().y - 19.0),
+            Vec2::new(combo_w, 38.0),
+        );
+        let person_rect = Rect::from_min_size(
+            Pos2::new(combo_rect.right() + gap, rect.center().y - 16.0),
+            Vec2::splat(side_btn),
+        );
+
+        // Upstream's NavigateToGlobalCommand: always switches to the global /
+        // base driver profile, whichever profile is selected right now.
+        let globe_resp =
+            title_icon_button(ui, globe_rect, rect, &theme, "Navigate to Global Profile");
+        if globe_resp.clicked() {
+            self.inner.profile_picker_open = false;
+            self.inner.select_global_profile();
+        }
+        self.assets
+            .draw(&self.assets.globe, ui, shrink_rect(globe_rect, 7.0), None);
+
+        self.profile_picker(ui, combo_rect, rect);
+
+        if title_icon_button(
+            ui,
+            person_rect,
+            rect,
+            &theme,
+            "Add application to this profile",
+        )
+        .clicked()
+        {
+            self.inner.new_application.clear();
+            self.inner.new_find_file.clear();
+            self.inner.add_application_open = true;
+            self.inner.dialog_focus_requested = true;
+        }
+        self.assets.draw(
+            &self.assets.person,
+            ui,
+            shrink_rect(person_rect, 6.0),
+            Some(theme.titlebar_text),
+        );
+
+        // Right cluster: theme toggle, info, window controls.
+        // The window controls fill the bar's height and end at the window edge,
+        // so a maximized window has no dead gap at the top or right.
+        let maximized = is_maximized(ui.ctx());
+        let btn_w = 46.0;
+        let control_rect = |index: f32| {
+            Rect::from_min_size(
+                Pos2::new(rect.right() - btn_w * (index + 1.0), rect.top()),
+                Vec2::new(btn_w, height),
+            )
+        };
+        let close_rect = control_rect(0.0);
+        let max_rect = control_rect(1.0);
+        let min_rect = control_rect(2.0);
+        let mut x = min_rect.left();
+        x -= 10.0 + side_btn;
+        let info_rect =
+            Rect::from_min_size(Pos2::new(x, rect.center().y - 16.0), Vec2::splat(side_btn));
+        x -= 4.0 + side_btn;
+        let theme_rect =
+            Rect::from_min_size(Pos2::new(x, rect.center().y - 16.0), Vec2::splat(side_btn));
+
+        if window_button(ui, min_rect, &theme).clicked() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        icons::minus(
+            &ui.painter_at(min_rect),
+            Rect::from_center_size(min_rect.center(), Vec2::new(15.0, 11.0)),
+            theme.titlebar_text,
+        );
+
+        if window_button(ui, max_rect, &theme).clicked() {
+            self.toggle_maximized(ui);
+        }
+        let max_painter = &ui.painter_at(max_rect);
+        let max_glyph = Rect::from_center_size(max_rect.center(), Vec2::splat(13.0));
+        if maximized {
+            icons::restore(max_painter, max_glyph, theme.titlebar_text);
+        } else {
+            icons::maximize(max_painter, max_glyph, theme.titlebar_text);
+        }
+
+        let close_hovered = ui.rect_contains_pointer(window_button_hit_rect(ui, close_rect));
+        if window_button_close(ui, close_rect, &theme).clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let close_color = if close_hovered {
+            Color32::WHITE
+        } else {
+            theme.titlebar_text
+        };
+        icons::close_x(
+            &ui.painter_at(close_rect),
+            Rect::from_center_size(close_rect.center(), Vec2::splat(15.0)),
+            close_color,
+        );
+
+        // Theme toggle: cycles all four themes in order; the About dialog lists
+        // them all anyway, so the button, the dialog and persistence agree.
+        let theme_resp = title_icon_button(
+            ui,
+            theme_rect,
+            rect,
+            &theme,
+            "Cycle theme (all four in About)",
+        );
+        icons::half_circle(
+            &ui.painter_at(theme_rect),
+            Rect::from_center_size(theme_rect.center(), Vec2::splat(15.0)),
+            theme.titlebar_text,
+        );
+        if theme_resp.clicked() {
+            self.cycle_theme(ctx);
+        }
+        if theme_resp.secondary_clicked() {
+            self.inner.about_open = true;
+        }
+
+        let info_resp = title_icon_button(ui, info_rect, rect, &theme, "About");
+        icons::info(
+            &ui.painter_at(info_rect),
+            Rect::from_center_size(info_rect.center(), Vec2::splat(17.0)),
+            theme.titlebar_text,
+        );
+        if info_resp.clicked() {
+            self.inner.about_open = true;
+        }
+    }
+
+    fn toggle_maximized(&mut self, ui: &Ui) {
+        let ctx = ui.ctx();
+        let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    }
+
+    const THEME_ORDER: [&'static str; 4] = [
+        "DarkTheme.xaml",
+        "MidnightTheme.xaml",
+        "SlateLightTheme.xaml",
+        "CleanWhiteTheme.xaml",
+    ];
+
+    /// Cycles all four themes in order so the button, the About list and the
+    /// persisted value always agree with each other.
+    fn cycle_theme(&mut self, ctx: &egui::Context) {
+        let position = Self::THEME_ORDER
+            .iter()
+            .position(|name| *name == self.inner.settings.theme)
+            .unwrap_or(0);
+        let next = Self::THEME_ORDER[(position + 1) % Self::THEME_ORDER.len()];
+        self.inner.settings.theme = next.to_owned();
+        self.apply_appearance(ctx);
+    }
+
+    // ------------------------------------------------------------------
+    // Profile picker (searchable, virtualized)
+    // ------------------------------------------------------------------
+
+    fn profile_picker(&mut self, ui: &mut Ui, rect: Rect, bar: Rect) {
+        let theme = self.theme();
+        let hit = screen_edge_hit_rect(ui, rect, bar);
+        let selected_text = if self.inner.selected_profile.is_empty() || self.inner.global_selected
+        {
+            GLOBAL_PROFILE_NAME.to_owned()
+        } else {
+            self.inner.selected_profile.clone()
+        };
+
+        let bg = if self.inner.profile_picker_open {
+            theme.input_bg_open
+        } else if ui.rect_contains_pointer(hit) {
+            theme.input_bg_hover
+        } else {
+            theme.input_bg
+        };
+        let painter = &ui.painter_at(rect);
+        painter.rect_filled(rect, 8.0, bg);
+        painter.rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(
+                1.0,
+                if self.inner.profile_picker_open {
+                    theme.border_strong
+                } else {
+                    theme.border
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+
+        // Truncated selected text.
+        let text_font = FontId::new(14.0, egui::FontFamily::Proportional);
+        let has_star = !self.inner.global_selected && !self.inner.selected_profile.is_empty();
+        let max_text_w = rect.width() - if has_star { 72.0 } else { 46.0 };
+        let text = truncate_to_width(ui.painter(), &selected_text, text_font.clone(), max_text_w);
+        painter.text(
+            Pos2::new(rect.left() + 12.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            text,
+            text_font,
+            theme.text_strong,
+        );
+        let chev_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 20.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        icons::chevron_down(painter, chev_rect, theme.text_dim);
+
+        let resp = ui.interact(hit, Id::unique("profile-picker-button"), Sense::click());
+        if resp.clicked() {
+            self.inner.profile_picker_open = !self.inner.profile_picker_open;
+            if self.inner.profile_picker_open {
+                self.inner.profile_search.clear();
+                self.inner.profile_pick_index = 0;
+                self.inner.profile_picker_list_query = None;
+            }
+        }
+        // Star of the open profile; registered after the button to win the click.
+        if has_star {
+            let star_rect = Rect::from_center_size(
+                Pos2::new(rect.right() - 44.0, rect.center().y),
+                Vec2::splat(22.0),
+            );
+            let favorite = self.inner.profile_prefs.is_favorite(&selected_text);
+            if favorite_star(
+                ui,
+                Id::unique("open-profile-favorite"),
+                star_rect,
+                &theme,
+                favorite,
+                true,
+            ) {
+                self.inner.toggle_favorite_profile(&selected_text);
+            }
+        }
+
+        if !self.inner.profile_picker_open {
+            return;
+        }
+
+        self.inner.ensure_games_search(ui.ctx());
+
+        // (Re)build the entries only when the query, the filter or the profiles
+        // change, and on opening. A star toggled in the open list leaves its row in
+        // place, so rows never move under the pointer.
+        let query = self.inner.profile_search.trim().to_lowercase();
+        if self.inner.profile_picker_list_query.as_deref() != Some(query.as_str()) {
+            self.inner.profile_picker_list = PickerList::build(
+                &self.inner.profiles,
+                &self.inner.profile_prefs,
+                &self.inner.games,
+                &query,
+            );
+            self.inner.profile_picker_list_query = Some(query);
+            self.inner.profile_pick_index = 0;
+        }
+        let list = std::mem::take(&mut self.inner.profile_picker_list);
+        let entries = &list.entries;
+        let filter = self.inner.profile_prefs.filter();
+        let mut new_filter: Option<ProfileFilter> = None;
+        let mut toggled: Option<String> = None;
+
+        let area_id = Id::unique("profile-picker-popup");
+        let popup_rect = Pos2::new(rect.left(), rect.bottom() + 4.0);
+        let mut picked: Option<String> = None;
+        let mut keep_open = true;
+
+        let area_response = egui::Area::new(area_id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(popup_rect)
+            .show(ui.ctx(), |ui| {
+                let frame = Frame::popup(ui.style())
+                    .fill(theme.popup_bg)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .corner_radius(8.0)
+                    .inner_margin(Margin {
+                        left: 6,
+                        right: 6,
+                        top: 6,
+                        bottom: 6,
+                    });
+                frame.show(ui, |ui| {
+                    ui.set_min_width(rect.width().max(320.0));
+
+                    // Search field with auto focus on first frame.
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.inner.profile_search)
+                            .hint_text(egui::RichText::new("Search profiles…").color(theme.text_dim))
+                            .desired_width(ui.available_width())
+                            .frame(Frame::NONE),
+                    );
+                    if !response.has_focus() {
+                        response.request_focus();
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        for (label, choice) in [
+                            ("All profiles", ProfileFilter::All),
+                            ("Favorites", ProfileFilter::Favorites),
+                            ("Installed", ProfileFilter::Installed),
+                        ] {
+                            if menu_item_selected(ui, &theme, label, filter == choice, 104.0) {
+                                new_filter = Some(choice);
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+
+                    // Keyboard navigation while the popup is open. Arrow keys
+                    // only act when the search field does NOT own them for
+                    // caret movement would be redundant: single-line egui
+                    // fields consume Left/Right but leave Up/Down alone, so
+                    // check by key directly.
+                    let mut jump_offset: Option<f32> = None;
+                    let row_h = 28.0;
+                    ui.input(|input| {
+                        let count = entries.len();
+                        if count == 0 {
+                            return;
+                        }
+                        let before = self.inner.profile_pick_index;
+                        if input.key_pressed(egui::Key::ArrowDown) {
+                            self.inner.profile_pick_index =
+                                (self.inner.profile_pick_index + 1).min(count - 1);
+                        }
+                        if input.key_pressed(egui::Key::ArrowUp) {
+                            self.inner.profile_pick_index =
+                                self.inner.profile_pick_index.saturating_sub(1);
+                        }
+                        if input.key_pressed(egui::Key::Home) {
+                            self.inner.profile_pick_index = 0;
+                        }
+                        if input.key_pressed(egui::Key::End) {
+                            self.inner.profile_pick_index = count - 1;
+                        }
+                        if input.key_pressed(egui::Key::PageDown) {
+                            self.inner.profile_pick_index =
+                                (self.inner.profile_pick_index + 10).min(count - 1);
+                        }
+                        if input.key_pressed(egui::Key::PageUp) {
+                            self.inner.profile_pick_index =
+                                self.inner.profile_pick_index.saturating_sub(10);
+                        }
+                        if self.inner.profile_pick_index != before {
+                            jump_offset = Some(self.inner.profile_pick_index as f32 * row_h);
+                        }
+                        if input.key_pressed(egui::Key::Enter)
+                            && let Some(entry) = entries.get(self.inner.profile_pick_index)
+                        {
+                            picked = Some(entry.name.clone());
+                        }
+                        if favorite_shortcut(input)
+                            && let Some(entry) = entries.get(self.inner.profile_pick_index)
+                        {
+                            toggled = Some(entry.name.clone());
+                        }
+                    });
+
+                    let viewport_h = 380.0;
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .max_height(viewport_h);
+                    if let Some(offset) = jump_offset {
+                        scroll = scroll.vertical_scroll_offset(
+                            (offset - viewport_h / 2.0 + row_h / 2.0).max(0.0),
+                        );
+                    }
+                    scroll.show_rows(ui, row_h, entries.len(), |ui, range| {
+                        for index in range {
+                            let Some(entry) = entries.get(index) else {
+                                continue;
+                            };
+                            let is_selected = match entry.kind {
+                                ProfileKind::Global => self.inner.global_selected,
+                                _ => {
+                                    !self.inner.global_selected
+                                        && self.inner.selected_profile.eq_ignore_ascii_case(&entry.name)
+                                }
+                            };
+                            let (row_resp, star_clicked) = picker_row(
+                                ui,
+                                &theme,
+                                &self.assets,
+                                entry,
+                                row_h - 2.0,
+                                is_selected,
+                                index == self.inner.profile_pick_index,
+                                self.inner.profile_prefs.is_favorite(&entry.name),
+                                self.inner.games.launchers_of(&entry.name),
+                            );
+                            if list.divider == Some(index) {
+                                ui.painter().hline(
+                                    row_resp.rect.x_range(),
+                                    row_resp.rect.top() - 1.0,
+                                    Stroke::new(1.0, theme.border_strong),
+                                );
+                            }
+                            // Hover only steals the keyboard selection when the
+                            // mouse actually moved — a resting cursor must not
+                            // overwrite arrow-key navigation every frame.
+                            if ui.rect_contains_pointer(row_resp.rect) {
+                                let pointer = ui.input(|input| input.pointer.hover_pos());
+                                if pointer != self.inner.profile_picker_pointer {
+                                    self.inner.profile_picker_pointer = pointer;
+                                    self.inner.profile_pick_index = index;
+                                }
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if star_clicked {
+                                toggled = Some(entry.name.clone());
+                            } else if row_resp.clicked() {
+                                picked = Some(entry.name.clone());
+                            }
+                        }
+                    });
+                    let favorites_only = filter == ProfileFilter::Favorites;
+                    let nothing_listed = self.inner.profile_search.trim().is_empty()
+                        && entries.iter().all(|entry| entry.kind == ProfileKind::Global);
+                    if filter == ProfileFilter::Installed {
+                        installed_games_note(ui, &theme, &self.inner.games, nothing_listed);
+                    }
+                    if nothing_listed {
+                        if favorites_only {
+                            ui.label(
+                                egui::RichText::new(
+                                    "No favorites yet — click the star next to a profile to add it.",
+                                )
+                                .color(theme.text_dim),
+                            );
+                        }
+                    } else if entries.is_empty() {
+                        ui.label(
+                            egui::RichText::new(if filter != ProfileFilter::All {
+                                "No match here — switch to All profiles to search everything."
+                            } else {
+                                "No matching profiles — clear the search to see all."
+                            })
+                                .color(theme.text_dim),
+                        );
+                    } else {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} profile{} — ↑↓ navigate, Enter opens, Ctrl+D toggles favorite",
+                                entries.len(),
+                                if entries.len() == 1 { "" } else { "s" },
+                            ))
+                            .color(theme.text_dim)
+                            .size(11.0),
+                        );
+                    }
+                });
+            });
+
+        self.inner.profile_picker_list = list;
+        if let Some(name) = toggled {
+            self.inner.toggle_favorite_profile(&name);
+        }
+        if let Some(filter) = new_filter {
+            self.inner.profile_prefs.set_filter(filter);
+            self.inner.surface_save_error();
+            self.inner.profile_picker_list_query = None;
+        }
+
+        // Reset the hover-memory so the next open starts neutral; the
+        // search field keeps its focus behavior per open.
+        if self.inner.profile_picker_open && self.inner.profile_picker_pointer.is_none() {
+            self.inner.profile_picker_pointer = ui.input(|input| input.pointer.hover_pos());
+        } else if !self.inner.profile_picker_open {
+            self.inner.profile_picker_pointer = None;
+        }
+
+        // Close on outside click / Escape. The rect comes straight from the Area
+        // response — reading it back by id used a key the Area never registers,
+        // so the popup stayed open no matter where you clicked.
+        if dropdown_should_close(ui.ctx(), area_response.response.rect, hit) {
+            keep_open = false;
+        }
+
+        if let Some(name) = picked {
+            self.inner.profile_picker_open = false;
+            self.inner.select_profile(name);
+        } else if !keep_open {
+            self.inner.profile_picker_open = false;
+        }
+    }
+
+    /// Persistent warning while running without administrator rights: the only
+    /// visible trace used to be a one-time startup note plus dimmed rows, both
+    /// easy to miss. Elevated is the normal upstream-matching mode.
+    fn elevation_banner(&mut self, ui: &mut Ui) {
+        if self.inner.elevated {
+            return;
+        }
+        let theme = self.theme();
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 0.0, theme.gold.gamma_multiply(0.16));
+        ui.painter().text(
+            Pos2::new(rect.left() + 14.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            "Running without administrator rights — compatibility settings (01) are read-only. Restart elevated to edit them.",
+            FontId::new(12.5, egui::FontFamily::Proportional),
+            theme.gold,
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Toolbar
+    // ------------------------------------------------------------------
+
+    fn action_strip(&mut self, ui: &mut Ui) {
+        let theme = self.theme();
+        let density = self.density();
+        let (band_rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), density.toolbar_height()),
+            Sense::hover(),
+        );
+        ui.painter().rect_filled(band_rect, 0.0, theme.toolbar_bg);
+
+        let row_top = band_rect.top() + 6.0;
+        let y_center = row_top + 17.0;
+
+        // The buttons keep their look during a switch, but only act on an open
+        // profile.
+        let profile_open = self.inner.profile.is_some();
+        let can_delete = self
+            .inner
+            .shown_profile()
+            .map(|profile| !profile.summary.predefined)
+            .unwrap_or(false);
+        let selected_bit_editor = self
+            .inner
+            .selected_setting_id
+            .and_then(|id| self.inner.bit_editor_for_id(id));
+        let can_apply = !self.inner.edits.is_empty()
+            && !self.inner.pending_apply
+            && self.inner.profile.is_some();
+        let can_reset = !self.inner.edits.is_empty() && !self.inner.pending_apply;
+
+        let mut x = band_rect.left() + 10.0;
+        // Below ~1100 pt width the left cluster becomes icon-only so the
+        // right-aligned actions never collide with it.
+        let compact = band_rect.width() < 1100.0;
+        let label_of = |label: &'static str| if compact { "" } else { label };
+
+        // Defaults menu.
+        let resp = toolbar_button(
+            ui,
+            icons::eye,
+            label_of("Defaults"),
+            "Defaults — restore profiles to driver defaults",
+            true,
+            x,
+            y_center,
+            &theme,
+        );
+        x = resp.rect.right() + 4.0;
+        let mut defaults_open = self.inner.defaults_menu_open;
+        if resp.clicked() {
+            defaults_open = !defaults_open;
+        }
+        if defaults_open {
+            let mut action: Option<u8> = None;
+            if let Some(area_rect) = dropdown(
+                ui,
+                Id::unique("defaults-menu"),
+                resp.rect,
+                240.0,
+                &theme,
+                |ui| {
+                    if menu_item(ui, &theme, "Restore current profile") {
+                        action = Some(0);
+                    }
+                    if menu_item(ui, &theme, "Restore ALL profiles") {
+                        action = Some(1);
+                    }
+                },
+            ) && dropdown_should_close(ui.ctx(), area_rect, resp.rect)
+            {
+                defaults_open = false;
+            }
+            match action {
+                Some(0) => {
+                    let name = self.inner.selected_profile.clone();
+                    self.inner
+                        .confirmations
+                        .push_back(Confirmation::RestoreProfile(name));
+                    defaults_open = false;
+                }
+                Some(1) => {
+                    self.inner.confirmations.push_back(Confirmation::RestoreAll);
+                    defaults_open = false;
+                }
+                _ => {}
+            }
+        }
+        self.inner.defaults_menu_open = defaults_open;
+
+        let resp = toolbar_button(
+            ui,
+            icons::plus_box,
+            "New",
+            "New profile",
+            true,
+            x,
+            y_center,
+            &theme,
+        );
+        x = resp.rect.right() + 4.0;
+        if resp.clicked() {
+            self.inner.new_profile_name.clear();
+            self.inner.create_profile_open = true;
+            self.inner.dialog_focus_requested = true;
+        }
+
+        let delete_tooltip = if can_delete {
+            "Delete this custom profile"
+        } else {
+            "Delete — only custom (non-predefined) profiles can be deleted"
+        };
+        let resp = toolbar_button(
+            ui,
+            icons::trash,
+            "Delete",
+            delete_tooltip,
+            can_delete,
+            x,
+            y_center,
+            &theme,
+        );
+        x = resp.rect.right() + 4.0;
+        if resp.clicked() && profile_open {
+            self.inner
+                .confirmations
+                .push_back(Confirmation::DeleteProfile(
+                    self.inner.selected_profile.clone(),
+                ));
+        }
+
+        let resp = toolbar_button(
+            ui,
+            icons::copy,
+            label_of("Copy"),
+            "Copy — custom settings of this profile to the clipboard",
+            self.inner.shown_profile().is_some(),
+            x,
+            y_center,
+            &theme,
+        );
+        x = resp.rect.right() + 4.0;
+        if resp.clicked() && profile_open {
+            ui.ctx().copy_text(self.inner.clipboard_summary());
+            self.inner
+                .show_snackbar("Settings copied to clipboard!", "Success");
+        }
+
+        let bit_tooltip = if selected_bit_editor.is_some() {
+            "Bit Value Editor"
+        } else {
+            "Bit Value Editor — select a bitmask setting (compatibility bits, flags, …)"
+        };
+        let resp = toolbar_button(
+            ui,
+            icons::bits,
+            label_of("Bit Editor"),
+            bit_tooltip,
+            selected_bit_editor.is_some(),
+            x,
+            y_center,
+            &theme,
+        );
+        x = resp.rect.right() + 4.0;
+        if resp.clicked() {
+            // Re-clicking the button for the setting that is already being
+            // edited keeps the dialog with its in-progress toggles instead of
+            // replacing it with a fresh editor.
+            let same_setting_open = self
+                .inner
+                .bit_editor
+                .as_ref()
+                .zip(selected_bit_editor.as_ref())
+                .is_some_and(|(open, requested)| open.id == requested.id);
+            if !same_setting_open {
+                self.inner.bit_editor = selected_bit_editor;
+            }
+        }
+
+        x += 10.0;
+        separator(ui, x, y_center, &theme);
+        x += 10.0;
+
+        let resp = toolbar_button(
+            ui,
+            icons::export,
+            label_of("Export"),
+            "Export — current profile, customized profiles, NVIDIA text",
+            true,
+            x,
+            y_center,
+            &theme,
+        );
+        x = resp.rect.right() + 4.0;
+        self.export_menu(ui, &theme, &resp);
+
+        let resp = toolbar_button(
+            ui,
+            icons::import,
+            label_of("Import"),
+            "Import — .nip profiles or NVIDIA text (Replace/Merge)",
+            true,
+            x,
+            y_center,
+            &theme,
+        );
+        self.import_menu(ui, &theme, &resp);
+
+        // Right-aligned cluster.
+        let refresh_label = if self.inner.scan_in_progress {
+            format!("Refreshing… {}%", self.inner.scan_progress)
+        } else {
+            "Refresh".to_owned()
+        };
+        let apply_label = if self.inner.edits.is_empty() {
+            "Apply Changes".to_owned()
+        } else {
+            format!("Apply Changes ({})", self.inner.edits.len())
+        };
+
+        let mut x = band_rect.right() - 10.0;
+        let apply_w = button_width(ui, &apply_label, &theme);
+        x -= apply_w;
+        let apply_tooltip = "Apply the staged changes (Ctrl+S)";
+        let resp = toolbar_button(
+            ui,
+            icons::check,
+            &apply_label,
+            apply_tooltip,
+            can_apply,
+            x,
+            y_center,
+            &theme,
+        );
+        if resp.clicked() {
+            self.inner.apply_edits();
+        }
+
+        let reset_w = button_width(ui, "Reset", &theme);
+        x -= reset_w + 4.0;
+        let resp = toolbar_button(
+            ui,
+            icons::undo,
+            "Reset",
+            "Reset — discard staged changes",
+            can_reset,
+            x,
+            y_center,
+            &theme,
+        );
+        if resp.clicked() {
+            self.inner.discard_edits();
+        }
+
+        let refresh_w = button_width(ui, &refresh_label, &theme);
+        x -= refresh_w + 10.0;
+        separator(ui, x + 5.0, y_center, &theme);
+        let resp = toolbar_button(
+            ui,
+            icons::refresh,
+            &refresh_label,
+            "Rescan profiles and installed games (Ctrl+R)",
+            !self.inner.scan_in_progress,
+            x,
+            y_center,
+            &theme,
+        );
+        if resp.clicked() {
+            self.inner.rescan();
+        }
+    }
+
+    fn export_menu(&mut self, ui: &mut Ui, theme: &NpiTheme, resp: &egui::Response) {
+        let mut open = self.inner.export_menu_open;
+        if resp.clicked() {
+            open = !open;
+        }
+        if open {
+            let mut action: Option<u8> = None;
+            let mut toggle_predefined = false;
+            if let Some(area_rect) = dropdown(
+                ui,
+                Id::unique("export-menu"),
+                resp.rect,
+                340.0,
+                theme,
+                |ui| {
+                    if menu_item(ui, theme, "Export current profile…") {
+                        action = Some(0);
+                    }
+                    if menu_item(ui, theme, "Export all customized profiles…") {
+                        action = Some(1);
+                    }
+                    if menu_item(ui, theme, "Export all profiles (NVIDIA text format)…") {
+                        action = Some(2);
+                    }
+                    menu_separator(ui, theme);
+                    if flyout_check(
+                        ui,
+                        theme,
+                        "Include NVIDIA predefined values (current profile)",
+                        self.inner.settings.export_include_predefined,
+                    ) {
+                        toggle_predefined = true;
+                    }
+                },
+            ) && dropdown_should_close(ui.ctx(), area_rect, resp.rect)
+            {
+                open = false;
+            }
+            match action {
+                Some(0) => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("NVIDIA Profile Inspector Profiles", &["nip"])
+                        .set_file_name(profile_export_file_name(&self.inner.selected_profile))
+                        .save_file()
+                    {
+                        self.inner.export_current_profile(path);
+                    }
+                    open = false;
+                }
+                Some(1) => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("NVIDIA Profile Inspector Profiles", &["nip"])
+                        .set_file_name("nvoxide.nip")
+                        .save_file()
+                    {
+                        self.inner.export_customized(path);
+                    }
+                    open = false;
+                }
+                Some(2) => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("NVIDIA Text Files", &["txt"])
+                        .set_file_name("nvidia_drs.txt")
+                        .save_file()
+                    {
+                        self.inner
+                            .driver
+                            .send(DriverCommand::ExportNvidiaText(path));
+                    }
+                    open = false;
+                }
+                _ => {}
+            }
+            if toggle_predefined {
+                let next = !self.inner.settings.export_include_predefined;
+                self.inner.set_export_include_predefined(next);
+            }
+        }
+        self.inner.export_menu_open = open;
+    }
+
+    fn import_menu(&mut self, ui: &mut Ui, theme: &NpiTheme, resp: &egui::Response) {
+        let mut open = self.inner.import_menu_open;
+        if resp.clicked() {
+            open = !open;
+        }
+        if open {
+            let mut action: Option<u8> = None;
+            let mut mode_change: Option<ImportMode> = None;
+            if let Some(area_rect) = dropdown(
+                ui,
+                Id::unique("import-menu"),
+                resp.rect,
+                320.0,
+                theme,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(".nip mode:")
+                                .color(theme.text_dim)
+                                .size(12.0),
+                        );
+                        if menu_item_selected(
+                            ui,
+                            theme,
+                            "Replace",
+                            matches!(self.inner.import_hint(), ImportMode::Replace),
+                            84.0,
+                        ) {
+                            mode_change = Some(ImportMode::Replace);
+                        }
+                        if menu_item_selected(
+                            ui,
+                            theme,
+                            "Merge",
+                            matches!(self.inner.import_hint(), ImportMode::Merge),
+                            76.0,
+                        ) {
+                            mode_change = Some(ImportMode::Merge);
+                        }
+                    });
+                    menu_separator(ui, theme);
+                    if menu_item(ui, theme, "Import .nip profile(s)…") {
+                        action = Some(0);
+                    }
+                    if menu_item(ui, theme, "Import all profiles (NVIDIA text format)…") {
+                        action = Some(1);
+                    }
+                },
+            ) && dropdown_should_close(ui.ctx(), area_rect, resp.rect)
+            {
+                open = false;
+            }
+            if let Some(mode) = mode_change {
+                self.inner.set_import_preference(mode);
+            }
+            match action {
+                Some(0) => {
+                    if let Some(paths) = rfd::FileDialog::new()
+                        .add_filter("NVIDIA Profile Inspector Profiles", &["nip"])
+                        .pick_files()
+                    {
+                        self.inner.enqueue_import(paths);
+                    }
+                    open = false;
+                }
+                Some(1) => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("NVIDIA Text Files", &["txt"])
+                        .pick_file()
+                    {
+                        self.inner.reload_profile_after_done = true;
+                        self.inner
+                            .driver
+                            .send(DriverCommand::ImportNvidiaText(path));
+                    }
+                    open = false;
+                }
+                _ => {}
+            }
+        }
+        self.inner.import_menu_open = open;
+    }
+
+    // ------------------------------------------------------------------
+    // Application chips
+    // ------------------------------------------------------------------
+
+    fn applications_strip(&mut self, ui: &mut Ui) {
+        let theme = self.theme();
+        if self.inner.profile.is_none() {
+            return;
+        }
+        if self.inner.global_selected {
+            ui.add_space(6.0);
+            return;
+        }
+        // Only the application list is needed here. Cloning the whole ProfileData
+        // would copy the entire settings map (thousands of entries, several heap
+        // allocations each) on every single frame.
+        let applications: Vec<crate::model::Application> = self
+            .inner
+            .profile
+            .as_ref()
+            .map(|profile| profile.applications.clone())
+            .unwrap_or_default();
+        if applications.is_empty() {
+            ui.add_space(6.0);
+            return;
+        }
+
+        let font = FontId::new(13.0, egui::FontFamily::Proportional);
+        let density = self.density();
+        let chip_h = density.chip_height();
+        let row_pitch = chip_h + 6.0;
+        let margin = 14.0;
+        let add_w = 158.0;
+        let total_width = ui.available_width();
+        let right = total_width - margin;
+
+        // Measure every chip first so the strip can wrap instead of silently
+        // dropping applications that do not fit (upstream wraps and offers an
+        // expand toggle).
+        let labels: Vec<String> = applications
+            .iter()
+            .map(|application| {
+                if application.file_in_folder.is_empty() {
+                    application.name.clone()
+                } else {
+                    format!("{}  [{}]", application.name, application.file_in_folder)
+                }
+            })
+            .collect();
+        let widths: Vec<f32> = labels
+            .iter()
+            .map(|label| {
+                let text_w = ui
+                    .painter()
+                    .layout_no_wrap(label.clone(), font.clone(), theme.text)
+                    .size()
+                    .x;
+                (text_w + 48.0).min((right - margin - 20.0).max(120.0))
+            })
+            .collect();
+
+        // Wrap into rows; the first row starts after the "Add Application" chip.
+        let toggle_w = 74.0;
+        let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut x = margin + add_w + 22.0;
+        for (index, width) in widths.iter().enumerate() {
+            if x + width > right && !rows.last().map(Vec::is_empty).unwrap_or(true) {
+                rows.push(Vec::new());
+                x = margin;
+            }
+            rows.last_mut().expect("row exists").push(index);
+            x += width + 8.0;
+        }
+        let has_overflow = rows.len() > 1;
+        let expanded = self.inner.applications_expanded && has_overflow;
+        let visible_rows = if expanded { rows.len() } else { 1 };
+
+        // A collapsed strip must leave room for the expand toggle on row one.
+        let mut first_row = rows[0].clone();
+        if has_overflow && !expanded {
+            let mut used = margin + add_w + 22.0;
+            let limit = right - toggle_w - 8.0;
+            first_row.retain(|index| {
+                let fits = used + widths[*index] <= limit;
+                if fits {
+                    used += widths[*index] + 8.0;
+                }
+                fits
+            });
+        }
+
+        let height = visible_rows as f32 * row_pitch + 8.0;
+        let (strip_rect, _) =
+            ui.allocate_exact_size(Vec2::new(total_width, height), Sense::hover());
+        let mut cy = strip_rect.top() + 4.0 + chip_h / 2.0;
+
+        // "+ Add Application" outline chip.
+        let add_rect = Rect::from_min_size(
+            Pos2::new(strip_rect.left() + margin, cy - chip_h / 2.0),
+            Vec2::new(add_w, chip_h),
+        );
+        let add_resp = ui.interact(add_rect, Id::unique("add-application-chip"), Sense::click());
+        let hover = ui.rect_contains_pointer(add_rect);
+        ui.painter().rect_filled(
+            add_rect,
+            15.0,
+            if hover {
+                theme.green_dark
+            } else {
+                Color32::TRANSPARENT
+            },
+        );
+        ui.painter().rect_stroke(
+            add_rect,
+            15.0,
+            Stroke::new(1.4, theme.green),
+            egui::StrokeKind::Inside,
+        );
+        let plus_rect =
+            Rect::from_center_size(Pos2::new(add_rect.left() + 17.0, cy), Vec2::splat(15.0));
+        icons::plus_box(ui.painter(), plus_rect, theme.green);
+        ui.painter().text(
+            Pos2::new(add_rect.left() + 31.0, cy),
+            Align2::LEFT_CENTER,
+            "Add Application",
+            font.clone(),
+            theme.green,
+        );
+        if add_resp.clicked() {
+            self.inner.new_application.clear();
+            self.inner.new_find_file.clear();
+            self.inner.add_application_open = true;
+            self.inner.dialog_focus_requested = true;
+        }
+        ui.painter()
+            .circle_filled(Pos2::new(add_rect.right() + 12.0, cy), 1.4, theme.text_dim);
+
+        let mut remove: Option<String> = None;
+        let mut hidden = 0usize;
+        for (row_index, row) in rows.iter().enumerate() {
+            if !expanded && row_index > 0 {
+                hidden += row.len();
+                continue;
+            }
+            let row_items: &[usize] = if row_index == 0 && !expanded {
+                &first_row
+            } else {
+                row
+            };
+            if row_index == 0 && !expanded {
+                hidden += rows[0].len() - first_row.len();
+            }
+            let mut x = if row_index == 0 {
+                add_rect.right() + 22.0
+            } else {
+                strip_rect.left() + margin
+            };
+            for index in row_items {
+                let application = &applications[*index];
+                let label = &labels[*index];
+                let chip_w = widths[*index];
+                let chip_rect =
+                    Rect::from_min_size(Pos2::new(x, cy - chip_h / 2.0), Vec2::new(chip_w, chip_h));
+                // Only the × affordance removes; the chip body just selects.
+                // Whole-chip deletion made removals far too easy to trigger.
+                let remove_rect = Rect::from_center_size(
+                    Pos2::new(chip_rect.right() - 14.0, cy),
+                    Vec2::splat(18.0),
+                );
+                let mut details = if application.friendly_name.is_empty() {
+                    application.name.clone()
+                } else {
+                    format!("{} ({})", application.friendly_name, application.name)
+                };
+                if !application.file_in_folder.is_empty() {
+                    details.push_str(&format!("\nFindFile: {}", application.file_in_folder));
+                }
+                if !application.launcher.is_empty() {
+                    details.push_str(&format!("\nLauncher: {}", application.launcher));
+                }
+                let chip_resp = ui
+                    .interact(
+                        chip_rect,
+                        // Same-named applications occur across profiles; the
+                        // index keeps the widget ids unique.
+                        Id::unique(("app-chip", *index)),
+                        Sense::hover(),
+                    )
+                    .on_hover_text(format!("{details}\n\nClick × to remove from profile"));
+                let hover = ui.rect_contains_pointer(chip_rect);
+                ui.painter().rect_filled(
+                    chip_rect,
+                    15.0,
+                    if hover {
+                        theme.input_bg_hover
+                    } else {
+                        theme.input_bg
+                    },
+                );
+                let icon_rect = Rect::from_center_size(
+                    Pos2::new(chip_rect.left() + 17.0, cy),
+                    Vec2::splat(16.0),
+                );
+                icons::invader(ui.painter(), icon_rect, theme.green);
+                ui.painter().text(
+                    Pos2::new(chip_rect.left() + 30.0, cy),
+                    Align2::LEFT_CENTER,
+                    truncate_to_width(ui.painter(), label, font.clone(), chip_w - 56.0),
+                    font.clone(),
+                    theme.text_strong,
+                );
+                let remove_hover = ui.rect_contains_pointer(remove_rect);
+                if hover || remove_hover {
+                    if remove_hover {
+                        ui.painter().circle_filled(
+                            remove_rect.center(),
+                            9.0,
+                            theme.red.gamma_multiply(0.25),
+                        );
+                    }
+                    icons::close_x(
+                        ui.painter(),
+                        shrink_rect(remove_rect, 4.0),
+                        if remove_hover {
+                            theme.red
+                        } else {
+                            theme.text_dim
+                        },
+                    );
+                }
+                let remove_resp = ui
+                    .interact(
+                        remove_rect,
+                        Id::unique(("app-remove", *index)),
+                        Sense::click(),
+                    )
+                    .on_hover_text(format!("Remove {details} from this profile"));
+                if remove_resp.clicked() {
+                    remove = Some(application.name.clone());
+                }
+                let _ = chip_resp;
+                x += chip_w + 8.0;
+            }
+            cy += row_pitch;
+        }
+
+        // Expand / collapse toggle, upstream's ApplicationsExpandToggle.
+        if has_overflow {
+            let label = if expanded {
+                "Show less".to_owned()
+            } else {
+                format!("+{hidden} more")
+            };
+            let toggle_rect = Rect::from_min_size(
+                Pos2::new(
+                    strip_rect.right() - margin - toggle_w,
+                    strip_rect.top() + 4.0,
+                ),
+                Vec2::new(toggle_w, chip_h),
+            );
+            let hover = ui.rect_contains_pointer(toggle_rect);
+            ui.painter().rect_filled(
+                toggle_rect,
+                15.0,
+                if hover {
+                    theme.input_bg_hover
+                } else {
+                    theme.input_bg
+                },
+            );
+            ui.painter().text(
+                toggle_rect.center(),
+                Align2::CENTER_CENTER,
+                &label,
+                FontId::new(12.5, egui::FontFamily::Proportional),
+                theme.text,
+            );
+            let resp = ui
+                .interact(
+                    toggle_rect,
+                    Id::unique("applications-expand"),
+                    Sense::click(),
+                )
+                .on_hover_text("Show all applications / collapse to a single row");
+            if resp.clicked() {
+                self.inner.applications_expanded = !self.inner.applications_expanded;
+            }
+        }
+
+        if let Some(key) = remove {
+            self.inner
+                .confirmations
+                .push_back(Confirmation::RemoveApplication {
+                    profile: self.inner.selected_profile.clone(),
+                    key,
+                });
+        }
+        ui.add_space(4.0);
+    }
+
+    // ------------------------------------------------------------------
+    // Search + group filter row
+    // ------------------------------------------------------------------
+
+    fn search_strip(&mut self, ui: &mut Ui) {
+        let theme = self.theme();
+        let density = self.density();
+        let (row_rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), density.search_height()),
+            Sense::hover(),
+        );
+        let margin = 14.0;
+        let filter_w = 250.0f32.min(row_rect.width() * 0.3).max(180.0);
+        let top = row_rect.top() + 6.0;
+        let bottom = row_rect.bottom() - 6.0;
+        let button = bottom - top;
+        // Search | source-filter flyout | modified-only toggle | group filter,
+        // mirroring upstream's filter row.
+        let filter_rect = Rect::from_min_max(
+            Pos2::new(row_rect.right() - margin - filter_w, top),
+            Pos2::new(row_rect.right() - margin, bottom),
+        );
+        let modified_rect = Rect::from_min_max(
+            Pos2::new(filter_rect.left() - 8.0 - button, top),
+            Pos2::new(filter_rect.left() - 8.0, bottom),
+        );
+        let sources_rect = Rect::from_min_max(
+            Pos2::new(modified_rect.left() - 6.0 - button, top),
+            Pos2::new(modified_rect.left() - 6.0, bottom),
+        );
+        let search_rect = Rect::from_min_max(
+            Pos2::new(row_rect.left() + margin, top),
+            Pos2::new(
+                (sources_rect.left() - 10.0).max(row_rect.left() + margin + 120.0),
+                bottom,
+            ),
+        );
+
+        // Result count: how many setting rows survive the current search /
+        // filters, so an empty-looking list explains itself. Its width is
+        // reserved BEFORE the field is placed: the field is narrowed and the
+        // count painted to the right of it, so it never overlaps the typed
+        // text or the clear button.
+        let show_count = !self.inner.search.trim().is_empty() || self.inner.settings.modified_only;
+        let mut count_w = 0.0;
+        let count_text = if show_count {
+            let visible_count = self.inner.layout_visible_ids().len();
+            let text = if visible_count == 1 {
+                "1 match".to_owned()
+            } else {
+                format!("{visible_count} matches")
+            };
+            count_w = ui
+                .painter()
+                .layout_no_wrap(
+                    text.clone(),
+                    FontId::new(12.0, egui::FontFamily::Proportional),
+                    theme.text_dim,
+                )
+                .size()
+                .x
+                + 16.0;
+            text
+        } else {
+            String::new()
+        };
+        let search_rect = Rect::from_min_max(
+            Pos2::new(search_rect.left(), top),
+            Pos2::new(
+                (search_rect.right() - count_w).max(search_rect.left() + 120.0),
+                bottom,
+            ),
+        );
+
+        // Background and icon go down first: shapes are painted in call order, so
+        // filling afterwards would hide the field's own text.
+        let search_id = Id::unique("settings-search-field");
+        let focused = ui.ctx().memory(|memory| memory.has_focus(search_id));
+        let painter = &ui.painter_at(search_rect);
+        painter.rect_filled(search_rect, 8.0, theme.input_bg);
+        painter.rect_stroke(
+            search_rect,
+            8.0,
+            Stroke::new(1.0, if focused { theme.green } else { theme.border }),
+            egui::StrokeKind::Inside,
+        );
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(search_rect.left() + 20.0, search_rect.center().y),
+            Vec2::splat(18.0),
+        );
+        icons::magnifier(
+            painter,
+            icon_rect,
+            if focused {
+                theme.text_strong
+            } else {
+                theme.text_dim
+            },
+        );
+        let search_resp = {
+            let edit = egui::TextEdit::singleline(&mut self.inner.search)
+                .id(search_id)
+                .hint_text(egui::RichText::new("Search settings…  (Ctrl+F)").color(theme.text_dim))
+                .frame(Frame::NONE.inner_margin(Margin {
+                    left: 36,
+                    right: 10,
+                    top: 0,
+                    bottom: 0,
+                }))
+                .min_size(Vec2::new(0.0, search_rect.height()))
+                .align(Align2::LEFT_CENTER);
+            ui.place(search_rect, edit)
+        };
+        let search_has_text = !self.inner.search.is_empty();
+        if search_has_text {
+            let clear_rect = Rect::from_center_size(
+                Pos2::new(search_rect.right() - 18.0, search_rect.center().y),
+                Vec2::splat(20.0),
+            );
+            let clear_resp = ui
+                .interact(clear_rect, Id::unique("clear-search"), Sense::click())
+                .on_hover_text("Clear search (Esc)");
+            if ui.rect_contains_pointer(clear_rect) {
+                painter.circle_filled(clear_rect.center(), 9.0, theme.input_bg_hover);
+                icons::close_x(painter, shrink_rect(clear_rect, 6.0), theme.text_strong);
+            } else {
+                icons::close_x(painter, shrink_rect(clear_rect, 6.0), theme.text_dim);
+            }
+            if clear_resp.clicked() {
+                self.inner.search.clear();
+            }
+        }
+        if show_count {
+            ui.painter().text(
+                Pos2::new(search_rect.right() + 8.0, search_rect.center().y),
+                Align2::LEFT_CENTER,
+                count_text,
+                FontId::new(12.0, egui::FontFamily::Proportional),
+                theme.text_dim,
+            );
+        }
+
+        // Ctrl+F focuses the search field like upstream's FocusFilterCommand.
+        if self.inner.focus_search_requested {
+            self.inner.focus_search_requested = false;
+            search_resp.request_focus();
+        }
+
+        self.source_filter_button(ui, sources_rect);
+        self.modified_only_toggle(ui, modified_rect);
+        self.group_filter_dropdown(ui, filter_rect);
+    }
+
+    /// Upstream's source-filter flyout: which sources contribute setting rows and
+    /// predefined values, plus the value-merging options and a reset entry. These
+    /// used to be buried in the About dialog.
+    fn source_filter_button(&mut self, ui: &mut Ui, rect: Rect) {
+        let theme = self.theme();
+        let open_before = self.inner.filter_menu_open;
+        let hovered = ui.rect_contains_pointer(rect);
+        ui.painter().rect_filled(
+            rect,
+            8.0,
+            if open_before {
+                theme.input_bg_open
+            } else if hovered {
+                theme.input_bg_hover
+            } else {
+                theme.input_bg
+            },
+        );
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0, theme.border),
+            egui::StrokeKind::Inside,
+        );
+        icons::filter(
+            &ui.painter_at(rect),
+            Rect::from_center_size(rect.center(), Vec2::splat(17.0)),
+            if open_before || hovered {
+                theme.text_strong
+            } else {
+                theme.text_dim
+            },
+        );
+        let resp = ui
+            .interact(rect, Id::unique("source-filter-button"), Sense::click())
+            .on_hover_text("List options and dropdown value sources");
+        let mut open = open_before;
+        if resp.clicked() {
+            open = !open;
+        }
+        if !open {
+            self.inner.filter_menu_open = false;
+            return;
+        }
+
+        let mut toggled: Option<FilterFlag> = None;
+        let area = dropdown(
+            ui,
+            Id::unique("source-filter-popup"),
+            rect,
+            300.0,
+            &theme,
+            |ui| {
+                let settings = &self.inner.settings;
+                flyout_header(ui, &theme, "SETTINGS LIST");
+                for (label, flag, value) in [
+                    (
+                        "Common: add settings active in the profile",
+                        FilterFlag::ShowActiveFromDisabled,
+                        settings.show_active_from_disabled_sources,
+                    ),
+                    (
+                        "Add setting ID to name",
+                        FilterFlag::ShowSettingId,
+                        settings.show_setting_id_in_name,
+                    ),
+                ] {
+                    if flyout_check(ui, &theme, label, value) {
+                        toggled = Some(flag);
+                    }
+                }
+
+                menu_separator(ui, &theme);
+                flyout_header(ui, &theme, "WHERE DROPDOWN VALUES COME FROM");
+                for (label, flag, value) in [
+                    (
+                        "Curated list (CustomSettingNames)",
+                        FilterFlag::ValueCommon,
+                        settings.value_source_common,
+                    ),
+                    (
+                        "Reported by the driver",
+                        FilterFlag::ValueDriver,
+                        settings.value_source_driver,
+                    ),
+                    (
+                        "NVIDIA SDK constants",
+                        FilterFlag::ValueConstants,
+                        settings.value_source_constants,
+                    ),
+                    (
+                        "Reference list (Reference.xml)",
+                        FilterFlag::ValueReference,
+                        settings.value_source_reference,
+                    ),
+                    (
+                        "Found in driver profiles (scan)",
+                        FilterFlag::ValueScan,
+                        settings.value_source_scan,
+                    ),
+                ] {
+                    if flyout_check(ui, &theme, label, value) {
+                        toggled = Some(flag);
+                    }
+                }
+                for (label, flag, value) in [
+                    (
+                        "Merge distinct values",
+                        FilterFlag::MergeDistinct,
+                        settings.merge_distinct_values,
+                    ),
+                    (
+                        "Add predefined app list to common values",
+                        FilterFlag::AppListValues,
+                        settings.add_predefined_app_list_to_common,
+                    ),
+                    (
+                        "Add raw value to common values",
+                        FilterFlag::RawValues,
+                        settings.add_raw_value_to_common,
+                    ),
+                ] {
+                    if flyout_check(ui, &theme, label, value) {
+                        toggled = Some(flag);
+                    }
+                }
+
+                menu_separator(ui, &theme);
+                if flyout_check(
+                    ui,
+                    &theme,
+                    "Developer mode (show hidden settings)",
+                    self.inner.dev_mode,
+                ) {
+                    toggled = Some(FilterFlag::DevMode);
+                }
+                if popup_row(ui, &theme, "Restore defaults", false, 26.0).clicked() {
+                    toggled = Some(FilterFlag::RestoreDefaults);
+                }
+            },
+        );
+        if let Some(area_rect) = area
+            && dropdown_should_close(ui.ctx(), area_rect, rect)
+        {
+            open = false;
+        }
+
+        if let Some(flag) = toggled {
+            let mut resolution_changed = true;
+            {
+                let settings = &mut self.inner.settings;
+                match flag {
+                    FilterFlag::ValueCommon => {
+                        settings.value_source_common = !settings.value_source_common
+                    }
+                    FilterFlag::ValueDriver => {
+                        settings.value_source_driver = !settings.value_source_driver
+                    }
+                    FilterFlag::ValueConstants => {
+                        settings.value_source_constants = !settings.value_source_constants
+                    }
+                    FilterFlag::ValueReference => {
+                        settings.value_source_reference = !settings.value_source_reference
+                    }
+                    FilterFlag::ValueScan => {
+                        settings.value_source_scan = !settings.value_source_scan
+                    }
+                    FilterFlag::ShowActiveFromDisabled => {
+                        settings.show_active_from_disabled_sources =
+                            !settings.show_active_from_disabled_sources;
+                        resolution_changed = false;
+                    }
+                    FilterFlag::ShowSettingId => {
+                        settings.show_setting_id_in_name = !settings.show_setting_id_in_name;
+                        resolution_changed = false;
+                    }
+                    FilterFlag::MergeDistinct => {
+                        settings.merge_distinct_values = !settings.merge_distinct_values
+                    }
+                    FilterFlag::AppListValues => {
+                        settings.add_predefined_app_list_to_common =
+                            !settings.add_predefined_app_list_to_common
+                    }
+                    FilterFlag::RawValues => {
+                        settings.add_raw_value_to_common = !settings.add_raw_value_to_common
+                    }
+                    FilterFlag::DevMode => resolution_changed = false,
+                    FilterFlag::RestoreDefaults => {
+                        let defaults = crate::settings::UserSettings::default();
+                        settings.value_source_common = defaults.value_source_common;
+                        settings.value_source_driver = defaults.value_source_driver;
+                        settings.value_source_constants = defaults.value_source_constants;
+                        settings.value_source_reference = defaults.value_source_reference;
+                        settings.value_source_scan = defaults.value_source_scan;
+                        settings.show_active_from_disabled_sources =
+                            defaults.show_active_from_disabled_sources;
+                        settings.merge_distinct_values = defaults.merge_distinct_values;
+                        settings.add_predefined_app_list_to_common =
+                            defaults.add_predefined_app_list_to_common;
+                        settings.add_raw_value_to_common = defaults.add_raw_value_to_common;
+                        settings.show_setting_id_in_name = defaults.show_setting_id_in_name;
+                        settings.modified_only = defaults.modified_only;
+                    }
+                }
+            }
+            if matches!(flag, FilterFlag::DevMode) {
+                self.inner.dev_mode = !self.inner.dev_mode;
+            }
+            if resolution_changed {
+                self.inner.refresh_resolution_options();
+            }
+            self.inner.dirty_settings = true;
+        }
+        self.inner.filter_menu_open = open;
+    }
+
+    /// Compact toggle mirroring upstream's "Modified Only" switch.
+    fn modified_only_toggle(&mut self, ui: &mut Ui, rect: Rect) {
+        let theme = self.theme();
+        let active = self.inner.settings.modified_only;
+        let hovered = ui.rect_contains_pointer(rect);
+        ui.painter().rect_filled(
+            rect,
+            8.0,
+            if active {
+                theme.green_dark
+            } else if hovered {
+                theme.input_bg_hover
+            } else {
+                theme.input_bg
+            },
+        );
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0, if active { theme.green } else { theme.border }),
+            egui::StrokeKind::Inside,
+        );
+        icons::eye(
+            &ui.painter_at(rect),
+            Rect::from_center_size(rect.center(), Vec2::splat(17.0)),
+            if active { theme.green } else { theme.text_dim },
+        );
+        let resp = ui
+            .interact(rect, Id::unique("modified-only-toggle"), Sense::click())
+            .on_hover_text("Show active or modified settings only");
+        if resp.clicked() {
+            self.inner.settings.modified_only = !active;
+            self.inner.dirty_settings = true;
+        }
+    }
+
+    fn group_filter_dropdown(&mut self, ui: &mut Ui, rect: Rect) {
+        let theme = self.theme();
+        let current = self.inner.group_filter.clone();
+        let bg = if self.inner.group_filter_open {
+            theme.input_bg_open
+        } else if ui.rect_contains_pointer(rect) {
+            theme.input_bg_hover
+        } else {
+            theme.input_bg
+        };
+        let painter = &ui.painter_at(rect);
+        painter.rect_filled(rect, 8.0, bg);
+        painter.rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0, theme.border),
+            egui::StrokeKind::Inside,
+        );
+        let font = FontId::new(13.5, egui::FontFamily::Proportional);
+        let text = truncate_to_width(ui.painter(), &current, font.clone(), rect.width() - 46.0);
+        painter.text(
+            Pos2::new(rect.left() + 12.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            text,
+            font,
+            theme.text_strong,
+        );
+        let chev_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 18.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        icons::chevron_down(painter, chev_rect, theme.text_dim);
+
+        let resp = ui.interact(rect, Id::unique("group-filter-button"), Sense::click());
+        if resp.clicked() {
+            self.inner.group_filter_open = !self.inner.group_filter_open;
+        }
+
+        if !self.inner.group_filter_open {
+            return;
+        }
+        let options = self.group_filter_options();
+        let mut picked: Option<String> = None;
+        if let Some(area_rect) = dropdown(
+            ui,
+            Id::unique("group-filter-popup"),
+            rect,
+            rect.width().max(240.0),
+            &theme,
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for option in options {
+                            let selected = option == current;
+                            if popup_row(ui, &theme, &option, selected, 26.0).clicked() {
+                                picked = Some(option);
+                            }
+                        }
+                    });
+            },
+        ) && dropdown_should_close(ui.ctx(), area_rect, rect)
+        {
+            self.inner.group_filter_open = false;
+        }
+        if let Some(option) = picked {
+            self.inner.group_filter = option;
+            self.inner.group_filter_open = false;
+        }
+    }
+
+    /// Single source for the settings-list column geometry so the sticky
+    /// header, the rows and auto-fit can never drift apart. The widths stay
+    /// persisted as-is; only the derived boundaries are clamped here.
+    fn current_column_layout(&self, rect_left: f32, total_width: f32) -> ColumnLayout {
+        column_boundaries(
+            rect_left,
+            total_width,
+            self.inner.settings.name_column_width,
+            self.inner.settings.hex_column_width,
+        )
+    }
+
+    /// Moves one divider. The stored width is taken from the clamped layout, so
+    /// dragging against a limit never builds up an invisible offset.
+    fn set_column_width(&mut self, is_name: bool, desired: f32, total_width: f32) -> bool {
+        let settings = &mut self.inner.settings;
+        let (name, hex) = if is_name {
+            (desired, settings.hex_column_width)
+        } else {
+            (settings.name_column_width, desired)
+        };
+        let layout = column_boundaries(0.0, total_width, name, hex);
+        let (stored, next) = if is_name {
+            (&mut settings.name_column_width, layout.name_boundary)
+        } else {
+            (
+                &mut settings.hex_column_width,
+                layout.width - layout.hex_boundary,
+            )
+        };
+        let changed = *stored != next;
+        *stored = next;
+        changed
+    }
+
+    /// Double-click auto-fit: sizes the name or hex column so the widest text
+    /// in the current list just fits. The value column takes the rest.
+    fn auto_fit_column(&mut self, ui: &Ui, fit_name: bool, width: f32) {
+        let ids = self.inner.layout_visible_ids();
+        let density = self.density();
+        let size = if fit_name {
+            density.row_font()
+        } else {
+            density.hex_font()
+        };
+        let (regular, bold) = if fit_name {
+            (
+                egui::FontFamily::Proportional,
+                egui::FontFamily::Name("Bold".into()),
+            )
+        } else {
+            (
+                egui::FontFamily::Monospace,
+                egui::FontFamily::Name("MonoBold".into()),
+            )
+        };
+        let mut max_w = 0.0f32;
+        for id in &ids {
+            let meta = self.inner.profile_meta_service.snapshot(*id);
+            let text = if fit_name {
+                display_name_for(meta.as_ref(), self.inner.settings.show_setting_id_in_name)
+            } else {
+                let ty = self
+                    .inner
+                    .profile
+                    .as_ref()
+                    .and_then(|profile| profile.settings.get(id))
+                    .map_or(meta.setting_type, |state| state.setting_type);
+                raw_value_text_of(self.inner.row_value(*id, ty, &meta).value.as_ref())
+            };
+            let family = if self.inner.row_is_modified(*id) {
+                &bold
+            } else {
+                &regular
+            };
+            let font = FontId::new(size, family.clone());
+            max_w = max_w.max(
+                ui.painter()
+                    .layout_no_wrap(text, font, Color32::WHITE)
+                    .size()
+                    .x,
+            );
+        }
+        let desired = if fit_name {
+            // The boundary sits after the icon/star gutter plus the text.
+            NAME_GUTTER + max_w + 30.0
+        } else {
+            COLUMN_PADDING + max_w + LIST_RIGHT_MARGIN
+        };
+        if self.set_column_width(fit_name, desired, width) {
+            self.inner.dirty_settings = true;
+        }
+    }
+
+    fn group_filter_options(&mut self) -> Vec<String> {
+        let mut options = vec![VIEW_COMMON.to_owned()];
+        // `-showOnlyCSN` leaves nothing else to show.
+        if !self.inner.show_only_csn {
+            options.push(VIEW_ALL.to_owned());
+        }
+        if !self.inner.settings.favorite_setting_ids.items.is_empty() {
+            options.push(VIEW_FAVORITES.to_owned());
+        }
+        options.extend(sorted_group_names(&mut self.inner));
+        options
+    }
+
+    // ------------------------------------------------------------------
+    // Settings list
+    // ------------------------------------------------------------------
+
+    /// The description of the selected setting, if it has one.
+    fn selected_description(&mut self) -> Option<String> {
+        let id = self.inner.selected_setting_id?;
+        let meta = self.inner.profile_meta_service.snapshot(id);
+        let text = dlss::replace_dlss_versions(&meta.description);
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    fn settings_area(&mut self, ui: &mut Ui, has_description: bool) {
+        let theme = self.theme();
+        if self.inner.profile.is_none() {
+            // A failed driver init (no NVIDIA GPU, `nvapi64.dll` missing, or a
+            // refused load) used to spin here forever with only dim footer
+            // text. Say what failed and what to do about it.
+            let failed = self.inner.error.is_some() || self.inner.driver_unavailable();
+            ui.vertical_centered(|ui| {
+                ui.add_space(28.0);
+                if failed {
+                    ui.label(
+                        egui::RichText::new("Could not talk to the NVIDIA driver.")
+                            .color(theme.text_strong)
+                            .size(15.0),
+                    );
+                    ui.add_space(4.0);
+                    if let Some(error) = self.inner.error.clone() {
+                        ui.label(egui::RichText::new(error).color(theme.red));
+                        ui.add_space(4.0);
+                    }
+                    ui.label(
+                        egui::RichText::new(
+                            "Run on NVIDIA hardware with the driver installed, or launch with -mock to explore the UI without a GPU.",
+                        )
+                        .color(theme.text_dim),
+                    );
+                    ui.add_space(10.0);
+                    if ui.button("Retry connection").clicked() {
+                        self.inner.error = None;
+                        self.inner.status_note = "Retrying driver connection…".into();
+                        self.inner.driver.send(DriverCommand::RefreshProfiles);
+                    }
+                } else {
+                    ui.spinner();
+                    ui.add_space(6.0);
+                    let note = if self.inner.scan_in_progress {
+                        format!("Scanning profiles… {}%", self.inner.scan_progress)
+                    } else {
+                        self.inner.status_note.clone()
+                    };
+                    ui.label(egui::RichText::new(note).color(theme.text));
+                }
+            });
+            return;
+        }
+
+        if let Some(fraction) = self.inner.settings.name_column_frac.take() {
+            let width = ui.available_width();
+            self.set_column_width(true, width * fraction, width);
+            self.inner.dirty_settings = true;
+        }
+
+        // Debug/automation hook: auto-fit columns once on the first list frame.
+        if self.inner.debug_autofit_pending {
+            self.inner.debug_autofit_pending = false;
+            self.auto_fit_column(ui, true, ui.available_width());
+            self.auto_fit_column(ui, false, ui.available_width());
+        }
+
+        // Compute visible ids once per frame (memoized inside the model).
+        let ids = self.inner.layout_visible_ids();
+
+        // Flatten into headers + rows so the list can be virtualized: only the
+        // entries intersecting the viewport are laid out and painted, which keeps
+        // "All Settings" (several thousand rows) as smooth as the common view.
+        let mut entries: Vec<ListEntry> = Vec::with_capacity(ids.len() + 16);
+        let mut current_group: Option<String> = None;
+        let mut collapsed_group = false;
+        for id in ids {
+            let meta = self.inner.profile_meta_service.snapshot(id);
+            // Borrowed, so the common case (same group as the previous row) costs
+            // no allocation. Only a group *change* materializes a String — this
+            // loop walks every visible id on every frame.
+            let group = favorite_group_label_ref(&self.inner, id, meta.as_ref());
+            if current_group.as_deref() != Some(group) {
+                collapsed_group = self
+                    .inner
+                    .settings
+                    .hidden_setting_groups
+                    .items
+                    .iter()
+                    .any(|name| name == group);
+                entries.push(ListEntry::Header {
+                    group: group.to_owned(),
+                    collapsed: collapsed_group,
+                });
+                current_group = Some(group.to_owned());
+            }
+            if !collapsed_group {
+                entries.push(ListEntry::Row(id));
+            }
+        }
+
+        let density = self.density();
+        let mut offsets: Vec<f32> = Vec::with_capacity(entries.len() + 1);
+        let mut total_height = 0.0f32;
+        for entry in &entries {
+            offsets.push(total_height);
+            total_height += entry.height(density);
+        }
+        offsets.push(total_height);
+
+        // Reserve what shares the remaining space with the list: the sticky
+        // column header and the description pane, each followed by one item
+        // spacing. The footer already took its strip.
+        let header_h = density.header_height();
+        let gap = ui.spacing().item_spacing.y;
+        let description_h = if has_description {
+            DESCRIPTION_GAP + DESCRIPTION_HEIGHT + gap * 2.0
+        } else {
+            0.0
+        };
+        let list_height = (ui.available_height() - header_h - gap - description_h).max(120.0);
+        let mut toggled_group: Option<(String, bool)> = None;
+
+        self.column_header(ui, header_h);
+
+        // Keyboard navigation asked for the selected row to be revealed.
+        let scroll_offset = if self.inner.scroll_to_selected {
+            self.inner.scroll_to_selected = false;
+            self.inner.selected_setting_id.and_then(|selected| {
+                entries
+                    .iter()
+                    .position(|entry| matches!(entry, ListEntry::Row(id) if *id == selected))
+                    .map(|index| {
+                        // Centre it, but never scroll past either end.
+                        (offsets[index] - (list_height - density.row_height()) / 2.0)
+                            .clamp(0.0, (total_height - list_height).max(0.0))
+                    })
+            })
+        } else {
+            None
+        };
+
+        // Maximized, there is no resize strip to stay clear of, and the bar can be
+        // grabbed at the very edge of the screen.
+        if is_maximized(ui.ctx()) {
+            ui.spacing_mut().scroll.bar_outer_margin = 0.0;
+        }
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("upstream-settings-scroll")
+            .auto_shrink([false, false])
+            .max_height(list_height);
+        if let Some(offset) = scroll_offset {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+        scroll
+            .show_viewport(ui, |ui, viewport| {
+                ui.set_min_width(ui.available_width());
+                // Rows carry their own padding, so no extra layout spacing.
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let width = ui.available_width();
+                if entries.is_empty() {
+                    ui.add_space(12.0);
+                    let hint = if !self.inner.search.trim().is_empty()
+                        && self.inner.group_filter != VIEW_ALL
+                        && !self.inner.show_only_csn
+                    {
+                        "Nothing found in this view — try All Settings, or press Esc to clear the search."
+                    } else if !self.inner.search.trim().is_empty() {
+                        "No settings match the current search — press Esc to clear it."
+                    } else if self.inner.settings.modified_only {
+                        "No modified settings in this profile — toggle the eye button to show all."
+                    } else if self.inner.group_filter == VIEW_FAVORITES {
+                        "No favorites yet — click the star on any row to add one."
+                    } else {
+                        "No settings match the current filter."
+                    };
+                    ui.label(egui::RichText::new(hint).color(theme.text_dim));
+                    return;
+                }
+                // entries is non-empty here, so both bounds stay in range even
+                // while the scroll offset briefly overshoots the content.
+                let first = offsets
+                    .partition_point(|offset| *offset <= viewport.min.y)
+                    .saturating_sub(1)
+                    .min(entries.len() - 1);
+                let last = offsets
+                    .partition_point(|offset| *offset < viewport.max.y)
+                    .clamp(first + 1, entries.len());
+                if offsets[first] > 0.0 {
+                    ui.allocate_space(Vec2::new(width, offsets[first]));
+                }
+                for entry in &entries[first..last] {
+                    match entry {
+                        ListEntry::Header { group, collapsed } => {
+                            if self.group_header(ui, group, *collapsed) {
+                                toggled_group = Some((group.clone(), !*collapsed));
+                            }
+                        }
+                        ListEntry::Row(id) => self.setting_row(ui, *id, width),
+                    }
+                }
+                let painted = offsets[last];
+                if total_height > painted {
+                    ui.allocate_space(Vec2::new(width, total_height - painted));
+                }
+            });
+        if let Some((group, collapsed)) = toggled_group {
+            toggle_hidden_group(&mut self.inner, &group, collapsed);
+        }
+    }
+
+    /// Draws a group header. Upstream renders it as a transparent toggle button
+    /// with a chevron on the right and no hover styling at all, so the label
+    /// never changes appearance under the pointer.
+    fn group_header(&mut self, ui: &mut Ui, group: &str, collapsed: bool) -> bool {
+        let theme = self.theme();
+        let width = ui.available_width();
+        let density = self.density();
+        let (outer, resp) =
+            ui.allocate_exact_size(Vec2::new(width, density.header_height()), Sense::click());
+        let rect = outer.shrink2(Vec2::new(0.0, 2.0));
+        if ui.rect_contains_pointer(outer) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let is_favorites = group.contains("Favorites");
+        let label = group.trim_start_matches("⭐ ").to_owned();
+        if is_favorites {
+            let star_rect = Rect::from_center_size(
+                Pos2::new(rect.left() + 14.0, rect.center().y),
+                Vec2::splat(15.0),
+            );
+            icons::star(ui.painter(), star_rect, theme.green, true);
+        }
+        let text_x = if is_favorites { 28.0 } else { 14.0 };
+        let font = FontId::new(12.5, egui::FontFamily::Name("Bold".into()));
+        let painter = &ui.painter_at(rect);
+        painter.text(
+            Pos2::new(rect.left() + text_x, rect.center().y),
+            Align2::LEFT_CENTER,
+            truncate_to_width(
+                painter,
+                &label,
+                font.clone(),
+                width - text_x - LIST_RIGHT_MARGIN - 21.0,
+            ),
+            font,
+            theme.green,
+        );
+        // Collapse indicator on the right, like upstream's rotating chevron.
+        let arrow_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - LIST_RIGHT_MARGIN - 6.5, rect.center().y),
+            Vec2::splat(13.0),
+        );
+        if collapsed {
+            icons::chevron_down(painter, arrow_rect, theme.text_dim);
+        } else {
+            icons::chevron_up(painter, arrow_rect, theme.text_dim);
+        }
+        // Thin separator under the header like the original.
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + 8.0, rect.bottom() - 1.0),
+                Pos2::new(rect.right() - 8.0, rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.0, theme.toolbar_bg),
+        );
+        resp.clicked()
+    }
+
+    /// Sticky column header for the settings list: labels the three columns at
+    /// exactly the boundaries the rows use, and owns both resize handles. It
+    /// paints outside the virtualized scroll area so it never scrolls away;
+    /// header and rows share one width basis so the boundaries line up.
+    fn column_header(&mut self, ui: &mut Ui, height: f32) {
+        let theme = self.theme();
+        let width = ui.available_width();
+        let (outer, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+        let rect = outer.shrink2(Vec2::new(0.0, 2.0));
+        let cy = rect.center().y;
+
+        // Same origin the rows measure from: their rects span the scrolled
+        // content width, so anchor the header geometry at the header's left.
+        let layout = self.current_column_layout(rect.left(), width);
+        let paint_width = layout.width;
+        let name_boundary = layout.name_boundary;
+        let hex_boundary = layout.hex_boundary;
+        let value_x = layout.value_x;
+
+        let name_x = rect.left() + NAME_GUTTER;
+        let font = FontId::new(12.0, egui::FontFamily::Name("Bold".into()));
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, theme.toolbar_bg.gamma_multiply(0.45));
+
+        let mut name_hover = false;
+        let mut hex_hover = false;
+        let mut name_drag = false;
+        let mut hex_drag = false;
+        for (handle_id, boundary, is_name) in [
+            (Id::unique("column-handle-name"), name_boundary, true),
+            (Id::unique("column-handle-hex"), hex_boundary, false),
+        ] {
+            let handle_rect = Rect::from_min_max(
+                Pos2::new(boundary - 5.0, rect.top()),
+                Pos2::new(boundary + 5.0, rect.bottom()),
+            );
+            let hovered = ui.rect_contains_pointer(handle_rect);
+            let handle = column_handle(ui, handle_rect, handle_id);
+            if handle.double_clicked() {
+                self.auto_fit_column(ui, is_name, paint_width);
+            }
+            let dx = handle.drag_delta().x;
+            if handle.dragged() && dx != 0.0 {
+                let desired = if is_name {
+                    name_boundary - rect.left() + dx
+                } else {
+                    rect.left() + paint_width - hex_boundary - dx
+                };
+                if self.set_column_width(is_name, desired, paint_width) {
+                    // Persist once when this gesture ends, not per tick.
+                    self.inner.column_drag_active = true;
+                }
+            }
+            if handle.drag_stopped() && self.inner.column_drag_active {
+                self.inner.column_drag_active = false;
+                self.inner.dirty_settings = true;
+            }
+            if is_name {
+                name_hover = hovered;
+                name_drag = handle.dragged();
+            } else {
+                hex_hover = hovered;
+                hex_drag = handle.dragged();
+            }
+        }
+
+        painter.text(
+            Pos2::new(name_x, cy),
+            Align2::LEFT_CENTER,
+            truncate_to_width(
+                &painter,
+                "Setting",
+                font.clone(),
+                (name_boundary - name_x - 12.0).max(0.0),
+            ),
+            font.clone(),
+            theme.text_dim,
+        );
+        painter.text(
+            Pos2::new(value_x, cy),
+            Align2::LEFT_CENTER,
+            truncate_to_width(
+                &painter,
+                "Value",
+                font.clone(),
+                (hex_boundary - value_x - 12.0).max(0.0),
+            ),
+            font.clone(),
+            theme.text_dim,
+        );
+        painter.text(
+            Pos2::new(hex_boundary + COLUMN_PADDING, cy),
+            Align2::LEFT_CENTER,
+            truncate_to_width(
+                &painter,
+                "Hex Value",
+                font.clone(),
+                (rect.right() - hex_boundary - COLUMN_PADDING * 2.0).max(0.0),
+            ),
+            font,
+            theme.text_dim,
+        );
+
+        for (boundary, hovered, dragged) in [
+            (name_boundary, name_hover, name_drag),
+            (hex_boundary, hex_hover, hex_drag),
+        ] {
+            let active = hovered || dragged;
+            painter.line_segment(
+                [
+                    Pos2::new(boundary, rect.top() + 4.0),
+                    Pos2::new(boundary, rect.bottom() - 6.0),
+                ],
+                Stroke::new(
+                    if active { 2.0 } else { 1.0 },
+                    if active {
+                        theme.border_strong
+                    } else {
+                        theme.border.gamma_multiply(0.8)
+                    },
+                ),
+            );
+        }
+        // Bottom rule separating the sticky header from the scrolled rows.
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + 8.0, rect.bottom() - 1.0),
+                Pos2::new(rect.right() - 8.0, rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.0, theme.toolbar_bg),
+        );
+    }
+
+    fn setting_row(&mut self, ui: &mut Ui, id: u32, total_width: f32) {
+        let theme = self.theme();
+        let meta = self.inner.profile_meta_service.snapshot(id);
+        let state = self
+            .inner
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.settings.get(&id))
+            .cloned();
+        let ty = state
+            .as_ref()
+            .map(|state| state.setting_type)
+            .unwrap_or(meta.setting_type);
+        let favorite = self.inner.settings.favorite_setting_ids.items.contains(&id);
+        let modified = staged_reset(&self.inner.edits, id)
+            || customized(state.as_ref())
+            || self.inner.edits.settings.contains_key(&id);
+        let display_name =
+            display_name_for(meta.as_ref(), self.inner.settings.show_setting_id_in_name);
+        let mut hover = hover_description(meta.as_ref(), state.as_ref());
+        // Settings the running driver no longer exposes cannot be written back;
+        // keep them listed (so groups like "01 - Compatibility" stay intact) but
+        // dim them and say so on hover.
+        let unsupported = !self.inner.setting_is_supported(id);
+        if unsupported {
+            if self.inner.elevated {
+                hover.push_str(
+                    "\n\nNot supported by this driver: writes are rejected because the setting was likely removed in this driver version.",
+                );
+            } else {
+                hover.push_str(
+                    "\n\nNot writable: the application is not running as administrator; the driver refuses compatibility-setting writes from non-elevated processes. Restart it elevated.",
+                );
+            }
+        }
+        let selected = self.inner.selected_setting_id == Some(id);
+        let unknown_setting = meta
+            .name
+            .as_deref()
+            .map(|n| n.starts_with("0x") || n.is_empty())
+            .unwrap_or(true);
+        // Upstream drives the leading icon and the row's text color off the
+        // setting's state, not off name heuristics.
+        let row_state = row_state_of(state.as_ref());
+        let user_value = modified || row_state == RowState::UserDefined;
+
+        let density = self.density();
+        let row_font = density.row_font();
+        let hex_font_size = density.hex_font();
+        let (outer, resp) =
+            ui.allocate_exact_size(Vec2::new(total_width, density.row_height()), Sense::click());
+        let rect = outer.shrink2(Vec2::new(0.0, 2.0));
+        let hovered = ui.rect_contains_pointer(rect);
+        if selected {
+            ui.painter().rect_filled(rect, 6.0, theme.panel_bg);
+        } else if hovered {
+            ui.painter().rect_filled(rect, 6.0, theme.row_hover);
+        }
+        if resp.clicked() {
+            self.inner.selected_setting_id = Some(id);
+        }
+
+        if resp.double_clicked() {
+            ui.ctx().copy_text(crate::drs_util::dword_string(id));
+            self.inner.show_snackbar(
+                format!(
+                    "Setting ID {} copied to clipboard.",
+                    crate::drs_util::dword_string(id)
+                ),
+                "Success",
+            );
+        }
+        resp.on_hover_text(hover.clone());
+
+        let mut x = rect.left() + 12.0;
+        let cy = rect.center().y;
+
+        // Leading state icon (upstream StateToIconConverter): chip for a
+        // predefined value, person for a user value, globe for an inherited one,
+        // dim gear when the setting is not assigned in this profile.
+        let icon_rect = Rect::from_center_size(Pos2::new(x + 9.0, cy), Vec2::splat(18.0));
+        let (icon, tint) = match row_state {
+            RowState::UserDefined => (&self.assets.person, Some(theme.text_strong)),
+            RowState::Nvidia => (&self.assets.predefined, None),
+            RowState::Global => (&self.assets.globe, None),
+            RowState::NotAssigned => (&self.assets.gear, Some(theme.text_dim)),
+        };
+        let icon_draw_rect = if matches!(row_state, RowState::Nvidia) {
+            shrink_rect(icon_rect, 1.0)
+        } else {
+            icon_rect
+        };
+        self.assets.draw(icon, ui, icon_draw_rect, tint);
+        ui.interact(icon_rect, Id::unique(("row-state", id)), Sense::hover())
+            .on_hover_text(row_state.tooltip());
+        x += 26.0;
+
+        // Favorite star.
+        let star_rect = Rect::from_center_size(Pos2::new(x + 10.0, cy), Vec2::splat(20.0));
+        let star_resp = ui.interact(star_rect, Id::unique(("fav-star", id)), Sense::click());
+        let star_hovered = ui.rect_contains_pointer(star_rect);
+        if star_hovered && !favorite {
+            ui.painter()
+                .circle_filled(star_rect.center(), 10.0, theme.row_hover);
+        }
+        // Upstream always draws a solid star and only recolors it
+        // (FavoriteToBrushConverter: gold when favorited, dim otherwise).
+        icons::star(
+            ui.painter(),
+            shrink_rect(star_rect, 3.0),
+            if favorite {
+                theme.gold
+            } else if star_hovered {
+                theme.text
+            } else {
+                theme.text_dim
+            },
+            true,
+        );
+        if star_resp.clicked() {
+            self.inner.settings.set_favorite(id, !favorite);
+            self.inner.dirty_settings = true;
+        }
+        star_resp.on_hover_text("Favorite");
+        x += 30.0;
+
+        // Column layout mirrors the original: name | value | (undo) | hex.
+        let name_x = x;
+        let name_font = if user_value || selected {
+            FontId::new(row_font, egui::FontFamily::Name("Bold".into()))
+        } else {
+            FontId::new(row_font, egui::FontFamily::Proportional)
+        };
+        // StateToColorConverter: user values read at full contrast, everything
+        // else at the secondary text color. Undocumented ids stay green so they
+        // remain easy to spot in the "All Settings" view.
+        let name_color = if unsupported {
+            theme.text_dim
+        } else if unknown_setting {
+            theme.green
+        } else if user_value || selected {
+            theme.text_strong
+        } else {
+            theme.text
+        };
+        // Value column. Unset settings fall back to the driver default so the
+        // list always shows meaningful values like the original.
+        let RowValue {
+            candidates,
+            value: display_value,
+            key: display_key,
+        } = self.inner.row_value(id, ty, &meta);
+        let raw_value = raw_value_text_of(display_value.as_ref());
+
+        // Three columns like the original: name | value | hex, each separated by
+        // user-resizable boundaries. Name and hex keep their width; the value
+        // column grows and shrinks with the window.
+        // The hex column is left-aligned at its boundary, exactly like upstream.
+        // Geometry comes from the shared helper so the header can never drift.
+        let layout = self.current_column_layout(rect.left(), total_width.max(320.0));
+        let name_boundary = layout.name_boundary;
+        let hex_boundary = layout.hex_boundary;
+        let value_x = layout.value_x;
+        let value_right = layout.value_right;
+        let value_rect = Rect::from_min_max(
+            Pos2::new(value_x, rect.top() + 1.0),
+            Pos2::new(value_right.max(value_x + 60.0), rect.bottom() - 1.0),
+        );
+
+        // Thin separator lines marking the three columns. Resize affordance
+        // lives in the sticky header; rows only paint the markers so a
+        // scrolled list never registers dozens of competing drag ids.
+        let line_color = if selected {
+            theme.border_strong.gamma_multiply(0.6)
+        } else {
+            theme.border.gamma_multiply(0.8)
+        };
+        for boundary_x in [name_boundary, hex_boundary] {
+            ui.painter().line_segment(
+                [
+                    Pos2::new(boundary_x, rect.top() + 7.0),
+                    Pos2::new(boundary_x, rect.bottom() - 7.0),
+                ],
+                Stroke::new(1.0, line_color),
+            );
+        }
+
+        let name_painter = &ui.painter_at(Rect::from_min_max(
+            Pos2::new(name_x, rect.top()),
+            Pos2::new(name_boundary, rect.bottom()),
+        ));
+        let name_text = truncate_to_width(
+            name_painter,
+            &display_name,
+            name_font.clone(),
+            name_boundary - name_x,
+        );
+        name_painter.text(
+            Pos2::new(name_x, cy),
+            Align2::LEFT_CENTER,
+            name_text,
+            name_font.clone(),
+            name_color,
+        );
+
+        let hex_font = if user_value || selected {
+            FontId::new(hex_font_size, egui::FontFamily::Name("MonoBold".into()))
+        } else {
+            FontId::new(hex_font_size, egui::FontFamily::Monospace)
+        };
+        // Consolas and Segoe UI have different metrics: centering both leaves the
+        // hex digits visibly higher, so put them on the name's baseline instead.
+        let hex_x = hex_boundary + COLUMN_PADDING;
+        let hex_y = cy + baseline_offset(ui.painter(), &name_font)
+            - baseline_offset(ui.painter(), &hex_font);
+
+        if selected {
+            self.value_editor_widget(
+                ui,
+                id,
+                ty,
+                value_rect,
+                &candidates,
+                &display_value,
+                &display_key,
+                &hover,
+                unsupported,
+            );
+            // Undo/reset affordance in its reserved slot between the value
+            // editor and the hex column. It only lights up when there is a
+            // staged edit or a driver-side value to reset; inherited rows keep
+            // it dim so selection alone never suggests pending work.
+            let undo_rect = Rect::from_center_size(
+                Pos2::new(hex_boundary - UNDO_SLOT / 2.0 - 8.0, cy),
+                Vec2::splat(22.0),
+            );
+            let staged = self.inner.edits.settings.contains_key(&id);
+            let resettable = staged || modified;
+            let undo_resp = ui.interact(undo_rect, Id::unique(("row-undo", id)), Sense::click());
+            icons::undo(
+                ui.painter(),
+                shrink_rect(undo_rect, 4.0),
+                if resettable {
+                    theme.green
+                } else {
+                    theme.text_dim
+                },
+            );
+            if resettable && undo_resp.clicked() {
+                self.inner.reset_value(id);
+            }
+            // Wording matches what `reset_value` actually does: a staged edit
+            // without a driver-side value is unstaged, a driver-customized
+            // setting stages a delete on Apply.
+            undo_resp.on_hover_text(if staged && !customized(state.as_ref()) {
+                "Unstage this edit"
+            } else if customized(state.as_ref()) {
+                "Reset this setting to the driver default"
+            } else {
+                "Nothing to reset"
+            });
+        } else {
+            let value_text = value_display_text(
+                &candidates,
+                display_value.as_ref(),
+                &display_key,
+                unknown_setting,
+            );
+            let value_painter = &ui.painter_at(value_rect);
+            let value_font = if user_value {
+                FontId::new(row_font, egui::FontFamily::Name("Bold".into()))
+            } else {
+                FontId::new(row_font, egui::FontFamily::Proportional)
+            };
+            value_painter.text(
+                Pos2::new(value_rect.left(), cy),
+                Align2::LEFT_CENTER,
+                truncate_to_width(
+                    value_painter,
+                    &value_text,
+                    value_font.clone(),
+                    value_rect.width(),
+                ),
+                value_font,
+                if unsupported {
+                    theme.text_dim
+                } else if user_value {
+                    theme.text_strong
+                } else {
+                    theme.text
+                },
+            );
+        }
+
+        // Hex value column: same dimming as the name when the driver cannot
+        // take this row back.
+        let hex_color = if unsupported {
+            theme.text_dim
+        } else if user_value || selected {
+            theme.text_strong
+        } else {
+            theme.text
+        };
+        ui.painter().text(
+            Pos2::new(hex_x, hex_y),
+            Align2::LEFT_CENTER,
+            truncate_to_width(
+                ui.painter(),
+                &raw_value,
+                hex_font.clone(),
+                rect.right() - hex_x - LIST_RIGHT_MARGIN,
+            ),
+            hex_font,
+            hex_color,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn value_editor_widget(
+        &mut self,
+        ui: &mut Ui,
+        id: u32,
+        ty: SettingType,
+        rect: Rect,
+        candidates: &[DropdownOption],
+        current: &Option<SettingValue>,
+        current_key: &Option<String>,
+        hover: &str,
+        unsupported: bool,
+    ) {
+        let theme = self.theme();
+        let density = self.density();
+        let row_font = density.row_font();
+        let hex_font_size = density.hex_font();
+        // While a driver mutation is in flight the staged edits are about to be
+        // wiped by the reload that follows it, so the editor renders
+        // non-interactive: staging now would silently discard the edit.
+        let pending_apply = self.inner.pending_apply;
+        // A row the driver cannot take back renders its editor visibly
+        // disabled instead of opening and refusing on commit.
+        if unsupported || pending_apply {
+            let refused = if unsupported {
+                if self.inner.elevated {
+                    "Not supported by this driver — writes are rejected"
+                } else {
+                    "Requires administrator rights — restart elevated"
+                }
+            } else {
+                "Changes are being applied to the driver — editing resumes when it reports back"
+            };
+            ui.painter().rect_filled(rect, 6.0, theme.input_bg);
+            ui.painter().rect_stroke(
+                rect,
+                6.0,
+                Stroke::new(1.0, theme.border),
+                egui::StrokeKind::Inside,
+            );
+            let fallback = current
+                .as_ref()
+                .map(SettingValue::compact)
+                .unwrap_or_else(|| "<not set>".to_owned());
+            let canonical = candidates
+                .iter()
+                .find(|option| Some(option.key()) == current_key.as_deref())
+                .map(|option| option.display_text.clone())
+                .unwrap_or(fallback);
+            ui.painter().text(
+                Pos2::new(rect.left() + 10.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                truncate_to_width(
+                    &ui.painter_at(rect),
+                    &canonical,
+                    FontId::new(row_font, egui::FontFamily::Proportional),
+                    rect.width() - 20.0,
+                ),
+                FontId::new(row_font, egui::FontFamily::Proportional),
+                theme.text_dim,
+            );
+            ui.interact(rect, Id::unique(("value-disabled", id)), Sense::hover())
+                .on_hover_text(format!("{hover}\n\n{refused}."));
+            self.inner.edit_text.remove(&id);
+            self.inner.value_combo_open = None;
+            return;
+        }
+        if !candidates.is_empty() {
+            // Upstream renders this cell as an *editable* combo box
+            // (`SearchableComboBox IsEditable="True"`), so a raw value such as
+            // `0x00000001` can always be typed even when predefined names exist.
+            // The text part is a real text field; only the chevron opens the list.
+            let fallback_text = current
+                .as_ref()
+                .map(SettingValue::compact)
+                .unwrap_or_else(|| "<not set>".to_owned());
+            let canonical = candidates
+                .iter()
+                .find(|option| Some(option.key()) == current_key.as_deref())
+                .map(|option| option.display_text.clone())
+                .unwrap_or(fallback_text);
+
+            let chev_w = 26.0;
+            let split = (rect.right() - chev_w).max(rect.left() + 40.0);
+            let text_rect = Rect::from_min_max(rect.min, Pos2::new(split, rect.max.y));
+            let chev_rect = Rect::from_min_max(Pos2::new(split, rect.top()), rect.max);
+
+            let edit_id = Id::unique(("value-edit", id));
+            let focused = ui.ctx().memory(|memory| memory.has_focus(edit_id));
+            let hovered = ui.rect_contains_pointer(rect);
+            let bg = if focused {
+                theme.input_bg_open
+            } else if hovered {
+                theme.input_bg_hover
+            } else {
+                theme.input_bg
+            };
+            ui.painter().rect_filled(rect, 6.0, bg);
+
+            // The buffer mirrors the resolved label unless the user is typing.
+            let buffer = self
+                .inner
+                .edit_text
+                .entry(id)
+                .or_insert_with(|| canonical.clone());
+            if !focused && *buffer != canonical {
+                buffer.clone_from(&canonical);
+            }
+            let font = if current_key.is_some() {
+                FontId::new(row_font, egui::FontFamily::Name("Bold".into()))
+            } else if matches!(ty, SettingType::Binary) {
+                FontId::new(hex_font_size, egui::FontFamily::Monospace)
+            } else {
+                FontId::new(row_font, egui::FontFamily::Proportional)
+            };
+            let resp = {
+                let edit = egui::TextEdit::singleline(&mut *buffer)
+                    .id(edit_id)
+                    .font(font)
+                    .text_color(theme.text_strong)
+                    .frame(Frame::NONE.inner_margin(Margin {
+                        left: 10,
+                        right: 6,
+                        top: 0,
+                        bottom: 0,
+                    }))
+                    // Fill the row's height; the line itself is centered in it.
+                    .min_size(Vec2::new(0.0, text_rect.height()))
+                    .align(Align2::LEFT_CENTER)
+                    .desired_width(text_rect.width() - 16.0);
+                // `Ui::place` positions the field manually; `scope_builder`
+                // would advance the list cursor by the field's height and make
+                // the selected row overlap the row below it.
+                ui.place(text_rect, edit)
+            };
+            let typed = buffer.clone();
+
+            let valid = parse_value_input(ty, candidates, &typed).is_some();
+            ui.painter().rect_stroke(
+                rect,
+                6.0,
+                Stroke::new(
+                    1.0,
+                    if !valid {
+                        theme.red
+                    } else if focused {
+                        theme.green
+                    } else {
+                        theme.border_strong
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+
+            let mut open = self.inner.value_combo_open == Some(id);
+            let chev_resp = ui
+                .interact(chev_rect, Id::unique(("value-combo", id)), Sense::click())
+                .on_hover_text("Show predefined values");
+            icons::chevron_down(
+                &ui.painter_at(chev_rect),
+                Rect::from_center_size(chev_rect.center(), Vec2::splat(16.0)),
+                if ui.rect_contains_pointer(chev_rect) || open {
+                    theme.text_strong
+                } else {
+                    theme.text_dim
+                },
+            );
+            if chev_resp.clicked() {
+                open = !open;
+            }
+            // Keyboard parity with a real combo box.
+            if focused && ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) {
+                open = true;
+            }
+
+            if resp.hovered() {
+                let hint = if valid {
+                    format!("{hover}\n\nEnter commits, Escape cancels.")
+                } else {
+                    format!(
+                        "{hover}\n\n'{typed_trimmed}' is not a valid value for this setting — Enter reverts, Escape cancels.",
+                        typed_trimmed = typed.trim()
+                    )
+                };
+                resp.clone().on_hover_text(hint);
+            }
+
+            let mut chosen: Option<SettingValue> = None;
+            if open
+                && let Some(area_rect) = dropdown(
+                    ui,
+                    Id::unique(("value-combo-popup", id)),
+                    rect,
+                    rect.width().max(240.0),
+                    &theme,
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(380.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for option in candidates {
+                                    let is_current = Some(option.key()) == current_key.as_deref();
+                                    if popup_row(ui, &theme, &option.display_text, is_current, 26.0)
+                                        .clicked()
+                                        && let Some(value) = option.to_setting_value(ty)
+                                    {
+                                        chosen = Some(value);
+                                    }
+                                }
+                            });
+                    },
+                )
+                && dropdown_should_close(ui.ctx(), area_rect, rect)
+            {
+                open = false;
+            }
+            self.inner.value_combo_open = if open && chosen.is_none() {
+                Some(id)
+            } else {
+                None
+            };
+
+            if let Some(value) = chosen {
+                self.inner.stage_value(id, value);
+                self.inner.value_combo_open = None;
+                self.inner.edit_text.remove(&id);
+            } else {
+                // Explicit keys while the field owns the keyboard; clicking
+                // away only commits text that parses, so a half-typed value
+                // can never stage itself by accident.
+                let (pressed_enter, pressed_escape) = ui.input(|input| {
+                    (
+                        input.key_pressed(egui::Key::Enter),
+                        input.key_pressed(egui::Key::Escape),
+                    )
+                });
+                if pressed_escape && (focused || resp.lost_focus()) {
+                    self.inner.edit_text.insert(id, canonical.clone());
+                    ui.memory_mut(|memory| memory.surrender_focus(edit_id));
+                } else if pressed_enter && focused {
+                    if typed.trim() != canonical.trim() {
+                        match parse_value_input(ty, candidates, &typed) {
+                            Some(value) => {
+                                self.inner.stage_value(id, value);
+                                self.inner.edit_text.remove(&id);
+                            }
+                            None => {
+                                self.inner.show_snackbar(
+                                    format!(
+                                        "'{}' is not a valid value for this setting.",
+                                        typed.trim()
+                                    ),
+                                    "Error",
+                                );
+                                self.inner.edit_text.insert(id, canonical.clone());
+                            }
+                        }
+                    }
+                    ui.memory_mut(|memory| memory.surrender_focus(edit_id));
+                } else if resp.lost_focus()
+                    && typed.trim() != canonical.trim()
+                    && parse_value_input(ty, candidates, &typed).is_some()
+                {
+                    match parse_value_input(ty, candidates, &typed) {
+                        Some(value) => self.inner.stage_value(id, value),
+                        None => {
+                            self.inner.edit_text.insert(id, canonical.clone());
+                        }
+                    }
+                } else if resp.lost_focus()
+                    && parse_value_input(ty, candidates, &typed).is_none()
+                    && typed.trim() != canonical.trim()
+                {
+                    self.inner.edit_text.insert(id, canonical.clone());
+                }
+            }
+        } else {
+            // Free-form text edit inside the row: same explicit commit keys as
+            // the dropdown variant, with loss-of-focus committing only text
+            // that parses.
+            let fresh_buffer = !self.inner.edit_text.contains_key(&id);
+            let text = self.inner.edit_text.entry(id).or_insert_with(|| {
+                current
+                    .as_ref()
+                    .map(SettingValue::compact)
+                    .unwrap_or_else(|| "<not set>".to_owned())
+            });
+            // The value the user started editing from — snapshotted when the
+            // editor opens, not per frame.
+            let mut original =
+                free_edit_baseline(&mut self.free_edit_original, id, text, fresh_buffer);
+            let painter = &ui.painter_at(rect);
+            painter.rect_filled(rect, 6.0, theme.input_bg);
+            let resp = {
+                let edit = egui::TextEdit::singleline(&mut *text)
+                    .font(if matches!(ty, SettingType::Binary) {
+                        FontId::new(hex_font_size, egui::FontFamily::Monospace)
+                    } else {
+                        FontId::new(row_font, egui::FontFamily::Proportional)
+                    })
+                    .frame(Frame::NONE.inner_margin(Margin {
+                        left: 8,
+                        right: 8,
+                        top: 0,
+                        bottom: 0,
+                    }))
+                    // Fill the row's height; the line itself is centered in it.
+                    .min_size(Vec2::new(0.0, rect.height()))
+                    .align(Align2::LEFT_CENTER)
+                    .desired_width(rect.width() - 16.0);
+                ui.place(rect, edit)
+            };
+            // Clicking back into the field restarts the edit: the baseline
+            // becomes whatever the buffer holds now, so leaving it untouched
+            // never re-commits.
+            if resp.gained_focus() {
+                original = free_edit_baseline(
+                    &mut self.free_edit_original,
+                    id,
+                    self.inner
+                        .edit_text
+                        .get(&id)
+                        .map(String::as_str)
+                        .unwrap_or_default(),
+                    true,
+                );
+            }
+            let focused = resp.has_focus();
+            let typed_now = self.inner.edit_text.get(&id).cloned().unwrap_or_default();
+            // Commit keys only act on text that differs from the value the
+            // editor opened with — Enter on untouched text stages nothing.
+            let changed = typed_now != original;
+            let committed = (focused
+                && changed
+                && ui.input(|input| {
+                    input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Tab)
+                }))
+                || (resp.lost_focus()
+                    && changed
+                    && SettingValue::parse_for_type(ty, &typed_now).is_ok());
+            let valid = SettingValue::parse_for_type(ty, &typed_now).is_ok();
+            painter.rect_stroke(
+                rect,
+                6.0,
+                Stroke::new(
+                    1.0,
+                    if !valid {
+                        theme.red
+                    } else if resp.has_focus() {
+                        theme.green
+                    } else {
+                        theme.border_strong
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            if resp.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                // Escape reverts even when the text would parse.
+                self.inner.edit_text.insert(id, original.clone());
+                self.free_edit_original = Some((id, original));
+            } else if committed {
+                let owned = self.inner.edit_text.get(&id).cloned().unwrap_or_default();
+                self.inner.commit_text_value(id, ty, &owned);
+                // The baseline follows whatever the buffer holds now (the
+                // staged value on success, the typed text on a rejected
+                // parse), so a later blur cannot re-commit unchanged text.
+                if let Some(buffer) = self.inner.edit_text.get(&id) {
+                    self.free_edit_original = Some((id, buffer.clone()));
+                }
+            } else if resp.lost_focus() && typed_now != original {
+                // Clicking away with unparseable text reverts to the value the
+                // editor opened with instead of leaving garbage staged in the
+                // buffer (valid text already committed above).
+                self.inner.edit_text.insert(id, original.clone());
+                self.free_edit_original = Some((id, original));
+            }
+            let free_hint = if valid {
+                format!("{hover}\n\nEnter commits, Escape cancels.")
+            } else {
+                format!(
+                    "{hover}\n\n'{typed}' is not a valid value for this setting — Enter reverts, Escape cancels.",
+                    typed = typed_now.trim()
+                )
+            };
+            resp.on_hover_text(free_hint);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Description panel
+    // ------------------------------------------------------------------
+
+    fn description_pane(&mut self, ui: &mut Ui, text: String) {
+        let theme = self.theme();
+        ui.add_space(DESCRIPTION_GAP);
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width() - 24.0, DESCRIPTION_HEIGHT),
+            Sense::hover(),
+        );
+        let rect = rect.translate(Vec2::new(12.0, 0.0));
+        let painter = &ui.painter_at(rect.expand(2.0));
+        painter.rect_filled(rect, 8.0, theme.panel_bg);
+
+        ui.painter().text(
+            Pos2::new(rect.left() + 16.0, rect.top() + 10.0),
+            Align2::LEFT_TOP,
+            "DESCRIPTION",
+            FontId::new(11.0, egui::FontFamily::Name("Bold".into())),
+            theme.green,
+        );
+        let body_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + 16.0, rect.top() + 30.0),
+            Pos2::new(rect.right() - 16.0, rect.bottom() - 10.0),
+        );
+        // Manual layout: a child Ui keeps the description out of the parent's
+        // cursor, so the footer stays where the panel put it.
+        let mut body = ui.new_child(UiBuilder::new().max_rect(body_rect));
+        // egui keeps scroll areas at least 64 points high by default, which is
+        // taller than this pane and painted long descriptions over the footer.
+        egui::ScrollArea::vertical()
+            .min_scrolled_height(0.0)
+            .max_height(body_rect.height())
+            .auto_shrink([false, true])
+            .show(&mut body, |ui| {
+                ui.add(Label::new(egui::RichText::new(text).color(theme.text_strong)).wrap());
+            });
+    }
+
+    // ------------------------------------------------------------------
+    // Footer
+    // ------------------------------------------------------------------
+
+    fn footer(&mut self, ui: &mut Ui) {
+        let theme = self.theme();
+        // Bottom-anchored panel: guarantees the footer sits flush with the
+        // window bottom regardless of how much space the strips above used.
+        egui::Panel::bottom("npi-footer-panel")
+            .resizable(false)
+            .exact_size(42.0)
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, theme.footer_bg);
+                self.footer_content(ui, rect);
+            });
+    }
+
+    /// `known_settings_text` unions both XML catalogs (~900 ids) into a set; that
+    /// is far too much to redo on every repaint, so the result is memoized behind
+    /// the metadata generation counter, which changes exactly when it could differ.
+    fn known_settings_chip(&mut self) -> String {
+        let generation = self.inner.profile_meta_service.generation();
+        if self.known_settings_cache.0 != Some(generation) {
+            let text = known_settings_text(&self.inner.profile_meta_service);
+            self.known_settings_cache = (Some(generation), text);
+        }
+        self.known_settings_cache.1.clone()
+    }
+
+    fn footer_content(&mut self, ui: &mut Ui, rect: Rect) {
+        let theme = self.theme();
+
+        let mut chips_left: Vec<String> = Vec::new();
+        let driver = match self.inner.driver_version {
+            Some(version) => format!(
+                "Driver: {:.2} ({})",
+                version as f32 / 100.0,
+                self.inner.driver_branch
+            ),
+            None => "Driver unavailable".to_owned(),
+        };
+        chips_left.push(driver);
+        chips_left.push(format!(
+            "{} profiles",
+            self.inner
+                .total_profile_count
+                .max(self.inner.profiles.len())
+        ));
+        chips_left.push(self.known_settings_chip());
+        if let Some(timestamp) = ota_timestamp() {
+            chips_left.push(format!("OTA {timestamp}"));
+        }
+
+        let mut x = rect.left() + 12.0;
+        for chip in &chips_left {
+            x = footer_chip(ui, x, rect.center().y, chip, &theme) + 8.0;
+        }
+
+        // Modified-profiles chip opens a selection menu.
+        if !self.inner.modified_profiles.is_empty() {
+            let label = format!("{} modified profiles", self.inner.modified_profiles.len());
+            let w = chip_width(ui, &label) + 24.0;
+            let chip_rect =
+                Rect::from_min_size(Pos2::new(x, rect.center().y - 13.0), Vec2::new(w, 26.0));
+            let resp = ui
+                .interact(
+                    screen_edge_hit_rect(ui, chip_rect, rect),
+                    Id::unique("modified-profiles-chip"),
+                    Sense::click(),
+                )
+                .on_hover_text("Profiles with modified settings");
+            ui.painter().rect_filled(chip_rect, 13.0, theme.panel_bg);
+            ui.painter().text(
+                chip_rect.center(),
+                Align2::CENTER_CENTER,
+                &label,
+                FontId::new(12.0, egui::FontFamily::Proportional),
+                theme.text,
+            );
+            let mut open_profile: Option<String> = None;
+            let mut open = self.inner.modified_menu_open;
+            if resp.clicked() {
+                open = !open;
+            }
+            if open
+                && let Some(area_rect) = dropdown_on(
+                    ui,
+                    Id::unique("modified-profiles-popup"),
+                    chip_rect,
+                    420.0,
+                    &theme,
+                    PopupSide::Above,
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(320.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let names = self.inner.modified_profiles.clone();
+                                let current = self.inner.selected_profile.clone();
+                                for name in names {
+                                    let selected = name.eq_ignore_ascii_case(&current);
+                                    if popup_row(ui, &theme, &name, selected, 24.0).clicked() {
+                                        open_profile = Some(name);
+                                    }
+                                }
+                            });
+                    },
+                )
+                && dropdown_should_close(ui.ctx(), area_rect, resp.rect)
+            {
+                open = false;
+            }
+            self.inner.modified_menu_open = open && open_profile.is_none();
+            if let Some(name) = open_profile {
+                self.inner.select_profile(name);
+                self.inner.modified_menu_open = false;
+            }
+            x = chip_rect.right() + 10.0;
+        }
+
+        // Snackbar / status message. Transient feedback renders as a pill so
+        // it reads as an event; the persistent status and any lasting error
+        // keep their own lines instead of overlapping it.
+        let message_x = x + 4.0;
+        let mut message_right = message_x;
+        if let Some((message, kind, _)) = &self.inner.snackbar {
+            let pill = kind == "Error";
+            let color = if pill { theme.red } else { theme.green };
+            let font = FontId::new(12.5, egui::FontFamily::Proportional);
+            let text_w = ui
+                .painter()
+                .layout_no_wrap(message.clone(), font.clone(), color)
+                .size()
+                .x;
+            let pill_w = (text_w + 28.0).min((rect.right() - message_x - 260.0).max(120.0) + 28.0);
+            let pill_rect = Rect::from_min_size(
+                Pos2::new(message_x, rect.center().y - 13.0),
+                Vec2::new(pill_w, 26.0),
+            );
+            ui.painter().rect_filled(
+                pill_rect,
+                13.0,
+                if pill {
+                    theme.red.gamma_multiply(0.16)
+                } else {
+                    theme.green.gamma_multiply(0.16)
+                },
+            );
+            ui.painter().rect_stroke(
+                pill_rect,
+                13.0,
+                Stroke::new(1.0, color.gamma_multiply(0.6)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                Pos2::new(pill_rect.left() + 14.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                truncate_to_width(ui.painter(), message, font.clone(), pill_w - 28.0),
+                font,
+                color,
+            );
+            message_right = pill_rect.right() + 10.0;
+        }
+        {
+            let status = &self.inner.status_note;
+            if !status.is_empty() {
+                ui.painter().text(
+                    Pos2::new(message_right, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    truncate_to_width(
+                        ui.painter(),
+                        status,
+                        FontId::new(12.0, egui::FontFamily::Proportional),
+                        (rect.right() - message_right - 260.0).max(120.0),
+                    ),
+                    FontId::new(12.0, egui::FontFamily::Proportional),
+                    theme.text_dim,
+                );
+            }
+        }
+        if let Some(error) = &self.inner.error {
+            ui.painter().text(
+                Pos2::new(message_right, rect.top() + 9.0),
+                Align2::LEFT_CENTER,
+                truncate_to_width(
+                    ui.painter(),
+                    error,
+                    FontId::new(11.5, egui::FontFamily::Proportional),
+                    (rect.right() - message_right - 260.0).max(120.0),
+                ),
+                FontId::new(11.5, egui::FontFamily::Proportional),
+                theme.red,
+            );
+        }
+
+        // Right side: version chip + update pill.
+        let version_text = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let version_w = chip_width(ui, &version_text) + 24.0;
+        // Leaves room for the resize grip in the corner.
+        let version_rect = Rect::from_min_size(
+            Pos2::new(
+                rect.right() - RESIZE_CORNER - 6.0 - version_w,
+                rect.center().y - 13.0,
+            ),
+            Vec2::new(version_w, 26.0),
+        );
+        ui.painter().rect_filled(version_rect, 13.0, theme.panel_bg);
+        ui.painter().text(
+            version_rect.center(),
+            Align2::CENTER_CENTER,
+            version_text,
+            FontId::new(12.0, egui::FontFamily::Name("Bold".into())),
+            theme.text,
+        );
+
+        // Resize grip. The hot zone itself lives in handle_window_edge_resize;
+        // this only makes the corner discoverable.
+        if !is_maximized(ui.ctx()) {
+            let grip = Rect::from_min_max(
+                Pos2::new(rect.right() - RESIZE_CORNER, rect.bottom() - RESIZE_CORNER),
+                rect.max,
+            );
+            let hovered = ui.rect_contains_pointer(grip);
+            let color = if hovered { theme.text } else { theme.text_dim };
+            for step in 0..3 {
+                let inset = 4.0 + step as f32 * 4.5;
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(grip.right() - inset, grip.bottom() - 3.0),
+                        Pos2::new(grip.right() - 3.0, grip.bottom() - inset),
+                    ],
+                    Stroke::new(1.4, color),
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Widget helpers
+// ---------------------------------------------------------------------------
+
+/// Options toggled from the source-filter flyout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterFlag {
+    ValueCommon,
+    ValueDriver,
+    ValueConstants,
+    ValueReference,
+    ValueScan,
+    ShowActiveFromDisabled,
+    ShowSettingId,
+    MergeDistinct,
+    AppListValues,
+    RawValues,
+    DevMode,
+    RestoreDefaults,
+}
+
+fn flyout_header(ui: &mut Ui, theme: &NpiTheme, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::new(10.5, egui::FontFamily::Name("Bold".into())),
+        theme.text_dim,
+    );
+}
+
+/// Small-caps section label shared by the About dialog sections.
+fn about_section_label(ui: &mut Ui, theme: &NpiTheme, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .text_style(TextStyle::Name("BoldSmall".into()))
+            .color(theme.green),
+    );
+}
+
+/// The About dialog's update section: channel picker, automatic-check toggle,
+/// status of the last check and a link to the release page when a newer
+/// version exists. Mirrors upstream's `AboutViewModel` minus the in-place
+/// installer, which this port intentionally does not ship.
+fn about_updates_section(app: &mut InspectorApp, ui: &mut Ui, theme: &NpiTheme) {
+    ui.label(
+        egui::RichText::new("UPDATES")
+            .text_style(TextStyle::Name("BoldSmall".into()))
+            .color(theme.green),
+    );
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Channel:")
+                .color(theme.text_dim)
+                .size(12.0),
+        );
+        for channel in [
+            crate::settings::UpdateChannel::Release,
+            crate::settings::UpdateChannel::Prerelease,
+        ] {
+            if menu_item_selected(
+                ui,
+                theme,
+                channel.display_name(),
+                app.settings.update_channel_value() == channel,
+                100.0,
+            ) {
+                app.settings.set_update_channel(channel);
+                app.dirty_settings = true;
+                // A different channel invalidates the last result.
+                app.update_status = None;
+                app.start_update_check();
+            }
+        }
+    });
+    if flyout_check(
+        ui,
+        theme,
+        "Check for updates automatically at startup",
+        !app.settings.disable_update_check,
+    ) {
+        app.settings.disable_update_check = !app.settings.disable_update_check;
+        app.dirty_settings = true;
+    }
+    let checking = app.update_check.is_some();
+    ui.horizontal(|ui| {
+        let button = ui.add_enabled(
+            !checking,
+            egui::Button::new(if checking { "Checking…" } else { "Check now" }),
+        );
+        if button.clicked() {
+            app.start_update_check();
+        }
+        match &app.update_status {
+            Some(status) if status.is_available() => {
+                ui.label(egui::RichText::new("Update available").color(theme.gold));
+            }
+            Some(status) => {
+                let label = match status {
+                    crate::updates::UpdateStatus::UpToDate(_) => "Up to date",
+                    _ => "Not checked",
+                };
+                let color = match status {
+                    crate::updates::UpdateStatus::UpToDate(_) => theme.green,
+                    _ => theme.text_dim,
+                };
+                ui.label(egui::RichText::new(label).color(color));
+            }
+            None => {
+                ui.label(
+                    egui::RichText::new(if checking {
+                        "Checking…"
+                    } else {
+                        "Not checked"
+                    })
+                    .color(theme.text_dim),
+                );
+            }
+        }
+    });
+    if let Some(status) = &app.update_status {
+        ui.label(
+            egui::RichText::new(status.message())
+                .color(theme.text)
+                .size(12.0),
+        );
+        if status.is_available()
+            && let Some(release) = status.latest()
+        {
+            ui.hyperlink_to("Open the releases page", release.page_url.clone());
+        }
+    } else {
+        ui.weak("Compares this build with this port's GitHub releases. Nothing is downloaded or installed.");
+    }
+}
+
+/// Left-aligned checkbox row of the filter flyout; returns true when clicked.
+fn flyout_check(ui: &mut Ui, theme: &NpiTheme, label: &str, checked: bool) -> bool {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    let hovered = ui.rect_contains_pointer(rect);
+    if hovered {
+        ui.painter().rect_filled(rect, 4.0, theme.row_hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let box_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 15.0, rect.center().y),
+        Vec2::splat(14.0),
+    );
+    let painter = &ui.painter_at(rect);
+    painter.rect_filled(
+        box_rect,
+        3.0,
+        if checked {
+            theme.green
+        } else {
+            Color32::TRANSPARENT
+        },
+    );
+    painter.rect_stroke(
+        box_rect,
+        3.0,
+        Stroke::new(
+            1.0,
+            if checked {
+                theme.green
+            } else {
+                theme.border_strong
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    if checked {
+        icons::check(painter, shrink_rect(box_rect, 2.5), theme.green_dark);
+    }
+    let font = FontId::new(12.5, egui::FontFamily::Proportional);
+    let text_x = rect.left() + 30.0;
+    painter.text(
+        Pos2::new(text_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        truncate_to_width(painter, label, font.clone(), rect.right() - text_x - 8.0),
+        font,
+        if hovered {
+            theme.text_strong
+        } else {
+            theme.text
+        },
+    );
+    resp.clicked()
+}
+
+/// Distance from the vertical center of a text line to its baseline.
+fn baseline_offset(painter: &egui::Painter, font: &FontId) -> f32 {
+    let galley = painter.layout_no_wrap("0".to_owned(), font.clone(), Color32::WHITE);
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first().map(|glyph| row.pos.y + glyph.pos.y));
+    baseline.map_or(0.0, |baseline| baseline - galley.size().y / 2.0)
+}
+
+/// Space between a column divider and the text that follows it.
+const COLUMN_PADDING: f32 = 12.0;
+
+/// Description pane height (fits three lines) and the extra space above it.
+const DESCRIPTION_HEIGHT: f32 = 100.0;
+const DESCRIPTION_GAP: f32 = 2.0;
+
+/// Size of the draggable window corners. Bigger than the edge strip so the
+/// bottom-right grip is comfortable to hit.
+pub(crate) const RESIZE_CORNER: f32 = 20.0;
+
+/// Horizontal space before the setting name text: row padding plus the state
+/// icon and the favorite star. The sticky header aligns its "Setting" label to
+/// this same offset so both stay on one vertical line.
+const NAME_GUTTER: f32 = 68.0;
+
+/// Minimum on-screen widths of the three columns.
+const MIN_NAME_TEXT: f32 = 150.0;
+const MIN_VALUE_TEXT: f32 = 200.0;
+const MIN_HEX_WIDTH: f32 = 110.0;
+
+/// Keeps hex values and the section arrows clear of the scroll bar at the list's right edge.
+const LIST_RIGHT_MARGIN: f32 = 24.0;
+
+/// Width reserved on every row between the value editor and the hex column for
+/// the undo affordance, so selection never shifts the value column.
+const UNDO_SLOT: f32 = 52.0;
+
+/// Derived settings-list column geometry: the pixel boundaries for the
+/// name|value and value|hex dividers. Computed once per layout pass and shared
+/// by the sticky header, the rows and auto-fit.
+#[derive(Debug, Clone, Copy)]
+struct ColumnLayout {
+    width: f32,
+    name_boundary: f32,
+    hex_boundary: f32,
+    value_x: f32,
+    value_right: f32,
+}
+
+/// Single clamp math for every consumer of the column widths. `rect_left` is the
+/// list's left edge, `name_width` reaches from there to the name|value divider,
+/// `hex_width` from the value|hex divider to the right edge.
+fn column_boundaries(
+    rect_left: f32,
+    total_width: f32,
+    name_width: f32,
+    hex_width: f32,
+) -> ColumnLayout {
+    let width = total_width.max(320.0);
+    let min_name = NAME_GUTTER + MIN_NAME_TEXT;
+    // `max` before `min` also turns a corrupt NaN into the minimum.
+    let max_hex = (width - min_name - MIN_VALUE_TEXT).max(MIN_HEX_WIDTH);
+    let hex_width = hex_width.max(MIN_HEX_WIDTH).min(max_hex);
+    let max_name = (width - hex_width - MIN_VALUE_TEXT).max(min_name);
+    let name_width = name_width.max(min_name).min(max_name);
+    let name_boundary = rect_left + name_width;
+    let hex_boundary = (rect_left + width - hex_width).max(name_boundary);
+    ColumnLayout {
+        width,
+        name_boundary,
+        hex_boundary,
+        value_x: name_boundary + COLUMN_PADDING,
+        value_right: hex_boundary - UNDO_SLOT,
+    }
+}
+
+/// Grab area of a column divider. It must sense clicks as well: with drags only,
+/// egui never reports the double-click that auto-fits the column.
+fn column_handle(ui: &Ui, rect: Rect, id: Id) -> egui::Response {
+    ui.interact(rect, id, Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text("Drag to resize — double-click to auto-fit")
+}
+
+/// One entry of the flattened, virtualized settings list. Heights come from
+/// the active `Density` rather than constants so Compact actually compacts.
+enum ListEntry {
+    Header { group: String, collapsed: bool },
+    Row(u32),
+}
+
+impl ListEntry {
+    fn height(&self, density: Density) -> f32 {
+        match self {
+            Self::Header { .. } => density.header_height(),
+            Self::Row(_) => density.row_height(),
+        }
+    }
+}
+
+fn shrink_rect(rect: Rect, amount: f32) -> Rect {
+    rect.shrink(amount)
+}
+
+/// A self-managed dropdown `Area` below `anchor`; returns the area rect while
+/// the content was shown (for outside-click detection).
+/// Which side of the anchor a popup opens on. Footer-anchored popups open
+/// upward — below the fold they would render off-window and get clipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PopupSide {
+    Below,
+    Above,
+}
+
+fn dropdown<R>(
+    ui: &mut Ui,
+    id: Id,
+    anchor: Rect,
+    width: f32,
+    theme: &NpiTheme,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<Rect> {
+    dropdown_on(ui, id, anchor, width, theme, PopupSide::Below, content)
+}
+
+/// A self-managed dropdown `Area` below (or above) `anchor`; returns the area
+/// rect while the content was shown (for outside-click detection).
+fn dropdown_on<R>(
+    ui: &mut Ui,
+    id: Id,
+    anchor: Rect,
+    width: f32,
+    theme: &NpiTheme,
+    side: PopupSide,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<Rect> {
+    let frame = Frame::popup(ui.style())
+        .fill(theme.popup_bg)
+        .stroke(Stroke::new(1.0, theme.border))
+        .corner_radius(8.0)
+        .inner_margin(Margin {
+            left: 6,
+            right: 6,
+            top: 6,
+            bottom: 6,
+        })
+        .shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        });
+    let mut area = egui::Area::new(id).order(egui::Order::Foreground);
+    area = match side {
+        PopupSide::Below => area.fixed_pos(Pos2::new(anchor.left(), anchor.bottom() + 4.0)),
+        PopupSide::Above => area
+            .fixed_pos(Pos2::new(anchor.left(), anchor.top() - 4.0))
+            .pivot(Align2::LEFT_BOTTOM),
+    };
+    let response = area.show(ui.ctx(), |ui| {
+        frame.show(ui, |ui| {
+            ui.set_min_width(width);
+            content(ui);
+        })
+    });
+    Some(response.response.rect)
+}
+
+fn dropdown_should_close(ctx: &egui::Context, area_rect: Rect, anchor_rect: Rect) -> bool {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return true;
+    }
+    if ctx.input(|i| i.pointer.any_click())
+        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+        && !area_rect.contains(pos)
+        && !anchor_rect.contains(pos)
+    {
+        return true;
+    }
+    false
+}
+
+/// Clickable favorite star of a profile; returns whether it was clicked. With
+/// `visible` off, only favorites show a star, which keeps long lists calm.
+fn favorite_star(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    theme: &NpiTheme,
+    favorite: bool,
+    visible: bool,
+) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = ui.rect_contains_pointer(rect);
+    if favorite || visible || hovered {
+        let color = if favorite {
+            theme.gold
+        } else if hovered {
+            theme.text
+        } else {
+            theme.text_dim
+        };
+        icons::star(ui.painter(), shrink_rect(rect, 4.0), color, true);
+    }
+    let clicked = resp.clicked();
+    resp.on_hover_text(if favorite {
+        "Remove from favorites (Ctrl+D)"
+    } else {
+        "Add to favorites (Ctrl+D)"
+    })
+    .on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked
+}
+
+/// State of the search for installed games, below the "Installed" list.
+fn installed_games_note(ui: &mut Ui, theme: &NpiTheme, games: &GameLibrary, nothing_listed: bool) {
+    let note = |text: String| egui::RichText::new(text).color(theme.text_dim).size(12.0);
+    if games.is_searching() {
+        ui.label(note("Looking for installed games…".into()));
+    } else if let Some(error) = games.error() {
+        ui.label(note(format!(
+            "Installed games could not be matched: {error}"
+        )));
+    } else if nothing_listed {
+        ui.label(note(
+            "No installed game with a driver profile found.".into(),
+        ));
+    }
+    let missing = games.without_profile();
+    if !missing.is_empty() {
+        let (count, plural) = (missing.len(), if missing.len() == 1 { "" } else { "s" });
+        ui.label(note(format!(
+            "{count} installed game{plural} without a driver profile (hover for names)"
+        )))
+        .on_hover_text(missing.join("\n"));
+    }
+}
+
+/// One profile in the picker. Returns the row's response and whether the star was
+/// clicked; the global profile has no star.
+#[allow(clippy::too_many_arguments)]
+fn picker_row(
+    ui: &mut Ui,
+    theme: &NpiTheme,
+    assets: &Assets,
+    entry: &PickerEntry,
+    height: f32,
+    selected: bool,
+    picked: bool,
+    favorite: bool,
+    launchers: Option<&str>,
+) -> (egui::Response, bool) {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    let highlighted = picked || ui.rect_contains_pointer(rect);
+    if highlighted || selected {
+        let fill = if highlighted {
+            theme.row_hover
+        } else {
+            theme.panel_bg
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    }
+    // Upstream tags every entry with its profile kind.
+    let (icon, tint) = match entry.kind {
+        ProfileKind::Global => (&assets.globe, None),
+        ProfileKind::User => (&assets.person, Some(theme.text_strong)),
+        ProfileKind::Predefined => (&assets.predefined, None),
+    };
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 14.0, rect.center().y),
+        Vec2::splat(15.0),
+    );
+    assets.draw(icon, ui, icon_rect, tint);
+    let (family, color) = if selected {
+        (egui::FontFamily::Name("Bold".into()), theme.green)
+    } else {
+        (egui::FontFamily::Proportional, theme.text_strong)
+    };
+    let font = FontId::new(13.5, family);
+    // Installed games name their launcher in front of the star.
+    let mut name_width = rect.width() - 64.0;
+    if let Some(launchers) = launchers {
+        let label = ui.painter().text(
+            Pos2::new(rect.right() - 34.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            launchers,
+            FontId::new(11.5, egui::FontFamily::Proportional),
+            theme.text_dim,
+        );
+        name_width -= label.width() + 10.0;
+    }
+    let text = truncate_to_width(ui.painter(), &entry.name, font.clone(), name_width);
+    ui.painter().text(
+        Pos2::new(rect.left() + 28.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        font,
+        color,
+    );
+    let star_clicked = entry.kind != ProfileKind::Global && {
+        let star_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 18.0, rect.center().y),
+            Vec2::splat(22.0),
+        );
+        favorite_star(
+            ui,
+            Id::unique(("picker-favorite", &entry.name)),
+            star_rect,
+            theme,
+            favorite,
+            highlighted,
+        )
+    };
+    (resp, star_clicked)
+}
+
+/// One row of a popup list (menus, combo dropdowns, pickers).
+///
+/// Rows are left-aligned and highlight under the pointer, so the keyboard and
+/// mouse pre-selection look identical to the original application. `Label`
+/// widgets were previously used here, which centered the text and left hovering
+/// without any feedback.
+fn popup_row(
+    ui: &mut Ui,
+    theme: &NpiTheme,
+    text: &str,
+    selected: bool,
+    height: f32,
+) -> egui::Response {
+    let width = ui.available_width();
+    popup_row_sized(ui, theme, text, selected, width, height)
+}
+
+fn popup_row_sized(
+    ui: &mut Ui,
+    theme: &NpiTheme,
+    text: &str,
+    selected: bool,
+    width: f32,
+    height: f32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let hovered = ui.rect_contains_pointer(rect);
+    if hovered {
+        ui.painter().rect_filled(rect, 4.0, theme.row_hover);
+    } else if selected {
+        ui.painter().rect_filled(rect, 4.0, theme.panel_bg);
+    }
+    let font = if selected {
+        FontId::new(13.5, egui::FontFamily::Name("Bold".into()))
+    } else {
+        FontId::new(13.5, egui::FontFamily::Proportional)
+    };
+    let color = if selected {
+        theme.green
+    } else if hovered {
+        theme.text_strong
+    } else {
+        theme.text
+    };
+    let painter = &ui.painter_at(rect);
+    painter.text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        truncate_to_width(painter, text, font.clone(), rect.width() - 16.0),
+        font,
+        color,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn menu_item(ui: &mut Ui, theme: &NpiTheme, label: &str) -> bool {
+    popup_row(ui, theme, label, false, 26.0).clicked()
+}
+
+/// Radio-style menu entry; `width` keeps it compact inside horizontal rows.
+fn menu_item_selected(
+    ui: &mut Ui,
+    theme: &NpiTheme,
+    label: &str,
+    selected: bool,
+    width: f32,
+) -> bool {
+    let text = if selected {
+        format!("● {label}")
+    } else {
+        format!("○ {label}")
+    };
+    popup_row_sized(ui, theme, &text, selected, width, 26.0).clicked()
+}
+
+fn menu_separator(ui: &mut Ui, theme: &NpiTheme) {
+    ui.add_space(4.0);
+    ui.painter().line_segment(
+        [
+            Pos2::new(ui.cursor().left(), ui.cursor().top()),
+            Pos2::new(ui.cursor().left() + ui.available_width(), ui.cursor().top()),
+        ],
+        Stroke::new(1.0, theme.border),
+    );
+    ui.add_space(4.0);
+}
+
+/// A toolbar-style button drawn at an absolute position; returns the response.
+///
+/// `tooltip` keeps icon-only (compact) buttons explainable: the visible label
+/// disappears below ~1100 pt but the hover text must not.
+#[allow(clippy::too_many_arguments)]
+fn toolbar_button(
+    ui: &mut Ui,
+    icon: fn(&egui::Painter, Rect, Color32),
+    label: &str,
+    tooltip: &str,
+    enabled: bool,
+    x: f32,
+    y_center: f32,
+    theme: &NpiTheme,
+) -> egui::Response {
+    let icon_size = 17.0;
+    let font = FontId::new(13.0, egui::FontFamily::Proportional);
+    let color_measure = if enabled { theme.text } else { theme.text_dim };
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), color_measure)
+        .size()
+        .x;
+    let width = icon_size + 8.0 + text_w + 20.0;
+    let rect = Rect::from_min_size(Pos2::new(x, y_center - 16.0), Vec2::new(width, 32.0));
+    // A disabled button must not report clicks: several call sites act on
+    // `clicked()` without re-checking their own enable condition. The id is
+    // derived from the (stable) tooltip rather than the position or visible
+    // label so compact mode and layout shifts never recycle an id.
+    let resp = ui
+        .interact(
+            rect,
+            Id::unique(("tb", tooltip)),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        )
+        .on_hover_cursor(if enabled {
+            egui::CursorIcon::PointingHand
+        } else {
+            egui::CursorIcon::NotAllowed
+        });
+    let hovered = enabled && ui.rect_contains_pointer(rect);
+    let pressed = hovered && ui.input(|i| i.pointer.primary_down());
+    if hovered {
+        ui.painter().rect_filled(
+            rect,
+            6.0,
+            if pressed {
+                theme.input_bg_open
+            } else {
+                theme.input_bg_hover
+            },
+        );
+    }
+    let color = if enabled {
+        if hovered {
+            theme.text_strong
+        } else {
+            theme.text
+        }
+    } else {
+        theme.text_dim
+    };
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 10.0, y_center - icon_size / 2.0),
+        Vec2::splat(icon_size),
+    );
+    icon(ui.painter(), icon_rect, color);
+    if !label.is_empty() {
+        ui.painter().text(
+            Pos2::new(rect.left() + 10.0 + icon_size + 8.0, y_center),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            color,
+        );
+    }
+    // Icon-only compact buttons still explain themselves on hover, and a
+    // disabled button says why it is unavailable.
+    if enabled || tooltip.is_empty() {
+        resp.on_hover_text(tooltip.to_owned())
+    } else {
+        resp.on_hover_text(format!("{tooltip} (unavailable)"))
+    }
+}
+
+/// Measures a toolbar button's width without drawing it.
+fn button_width(ui: &mut Ui, label: &str, theme: &NpiTheme) -> f32 {
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            FontId::new(13.0, egui::FontFamily::Proportional),
+            theme.text,
+        )
+        .size()
+        .x;
+    17.0 + 8.0 + text_w + 20.0
+}
+
+/// A small round-rect icon button used in the title bar.
+/// Button fill for the title bar, which is dark in every theme. The normal input
+/// colors are white in the light themes and would hide its light icons.
+fn titlebar_tint(theme: &NpiTheme, strength: f32) -> Color32 {
+    theme.titlebar_text.gamma_multiply(strength)
+}
+
+fn title_icon_button(
+    ui: &mut Ui,
+    rect: Rect,
+    bar: Rect,
+    theme: &NpiTheme,
+    tooltip: &str,
+) -> egui::Response {
+    let hit = screen_edge_hit_rect(ui, rect, bar);
+    let resp = ui
+        .interact(
+            hit,
+            Id::unique(("icon-btn", rect.left() as i32, rect.top() as i32)),
+            Sense::click(),
+        )
+        .on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.rect_contains_pointer(hit) {
+        ui.painter()
+            .rect_filled(rect, 6.0, titlebar_tint(theme, 0.16));
+    } else {
+        ui.painter()
+            .rect_filled(rect, 6.0, titlebar_tint(theme, 0.07));
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0, titlebar_tint(theme, 0.14)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp
+}
+
+/// Clickable part of a window control. The strip that resizes a window that is
+/// not maximized has priority over the controls.
+fn window_button_hit_rect(ui: &Ui, rect: Rect) -> Rect {
+    if is_maximized(ui.ctx()) {
+        return rect;
+    }
+    let window = ui.ctx().content_rect();
+    let inside = Rect::from_min_max(
+        window.min + Vec2::splat(RESIZE_EDGE),
+        window.max - Vec2::splat(RESIZE_EDGE),
+    );
+    rect.intersect(inside)
+}
+
+/// Clickable part of any other control near the top or bottom edge: reaches the
+/// screen border when the window is maximized, so it can be hit without aiming.
+fn screen_edge_hit_rect(ui: &Ui, rect: Rect, bar: Rect) -> Rect {
+    if !is_maximized(ui.ctx()) {
+        return rect;
+    }
+    let window = ui.ctx().content_rect();
+    let mut hit = rect;
+    if bar.top() <= window.top() {
+        hit.min.y = window.top();
+    }
+    if bar.bottom() >= window.bottom() {
+        hit.max.y = window.bottom();
+    }
+    hit
+}
+
+fn window_button(ui: &mut Ui, rect: Rect, theme: &NpiTheme) -> egui::Response {
+    window_control(ui, rect, titlebar_tint(theme, 0.16))
+}
+
+/// Close button with a red hover fill, matching the Windows convention for the
+/// destructive window target.
+fn window_button_close(ui: &mut Ui, rect: Rect, theme: &NpiTheme) -> egui::Response {
+    window_control(ui, rect, theme.close_hover)
+}
+
+fn window_control(ui: &mut Ui, rect: Rect, hover_fill: Color32) -> egui::Response {
+    let hit = window_button_hit_rect(ui, rect);
+    let resp = ui
+        .interact(
+            hit,
+            Id::unique(("win-btn", rect.left() as i32)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::Default);
+    if ui.rect_contains_pointer(hit) {
+        ui.painter().rect_filled(rect, 0.0, hover_fill);
+    }
+    resp
+}
+
+fn separator(ui: &mut Ui, x: f32, y_center: f32, theme: &NpiTheme) {
+    ui.painter().line_segment(
+        [Pos2::new(x, y_center - 8.0), Pos2::new(x, y_center + 8.0)],
+        Stroke::new(1.0, theme.border),
+    );
+}
+
+fn footer_chip(ui: &mut Ui, x: f32, y_center: f32, text: &str, theme: &NpiTheme) -> f32 {
+    let w = chip_width(ui, text) + 24.0;
+    let rect = Rect::from_min_size(Pos2::new(x, y_center - 13.0), Vec2::new(w, 26.0));
+    ui.painter().rect_filled(rect, 13.0, theme.panel_bg);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::new(12.0, egui::FontFamily::Proportional),
+        theme.text,
+    );
+    rect.right()
+}
+
+fn chip_width(ui: &Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            FontId::new(12.0, egui::FontFamily::Proportional),
+            Color32::WHITE,
+        )
+        .size()
+        .x
+}
+
+/// Ellipsizes `text` so it fits `max_width`.
+///
+/// Text width grows monotonically with the kept prefix length, so the fit point
+/// is found by binary search over character counts: O(log n) layout passes
+/// instead of one per dropped character. That matters because this runs for
+/// every visible row's name *and* value on every frame, and scan-sourced value
+/// labels carry the full list of profile names a value was observed in — easily
+/// thousands of characters.
+fn truncate_to_width(painter: &egui::Painter, text: &str, font: FontId, max_width: f32) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    let width_of = |value: &str| {
+        painter
+            .layout_no_wrap(value.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if width_of(text) <= max_width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    // Build the candidate that keeps `keep` characters plus the ellipsis.
+    let candidate = |keep: usize| -> String {
+        let mut kept: &[char] = &chars[..keep];
+        while let Some((last, rest)) = kept.split_last() {
+            if *last == ' ' {
+                kept = rest;
+            } else {
+                break;
+            }
+        }
+        kept.iter().collect::<String>() + "…"
+    };
+    // Largest `keep` in 0..chars.len() whose candidate still fits.
+    let (mut low, mut high) = (0usize, chars.len());
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if width_of(&candidate(mid)) <= max_width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    candidate(low)
+}
+
+/// `DrsUtil.TryParse{Dword,Qword,Binary}SettingValue` parity for the editable
+/// value cell: a predefined value's name wins, otherwise the text is parsed by
+/// the setting's type (`0x…`, `0x… trailing comment`, decimal, `AA-BB` bytes).
+fn parse_value_input(
+    ty: SettingType,
+    candidates: &[DropdownOption],
+    text: &str,
+) -> Option<SettingValue> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(option) = candidates
+        .iter()
+        .find(|option| option.display_text.trim() == trimmed || option.text.trim() == trimmed)
+    {
+        return option.to_setting_value(ty);
+    }
+    match ty {
+        SettingType::Dword => crate::drs_util::try_parse_dword(trimmed).map(SettingValue::Dword),
+        SettingType::Qword => crate::drs_util::try_parse_qword(trimmed).map(SettingValue::Qword),
+        SettingType::Binary => {
+            crate::drs_util::parse_binary_by_input_safe(trimmed).map(SettingValue::Binary)
+        }
+        SettingType::AnsiString => Some(SettingValue::AnsiString(text.to_owned())),
+        SettingType::WideString => Some(SettingValue::WideString(text.to_owned())),
+    }
+}
+
+fn setting_value_from_kind(kind: &crate::meta::SourcedValueKind) -> SettingValue {
+    use crate::meta::SourcedValueKind as K;
+    match kind {
+        K::Dword(v) => SettingValue::Dword(*v),
+        K::Qword(v) => SettingValue::Qword(*v),
+        K::String(s) => SettingValue::WideString(s.clone()),
+        K::Binary(bytes) => SettingValue::Binary(bytes.clone()),
+    }
+}
+
+fn raw_value_text_of(value: Option<&SettingValue>) -> String {
+    match value {
+        Some(SettingValue::Dword(v)) => format!("0x{v:08X}"),
+        Some(SettingValue::Qword(v)) => format!("0x{v:016X}"),
+        Some(SettingValue::WideString(text) | SettingValue::AnsiString(text)) => text.clone(),
+        Some(SettingValue::Binary(bytes)) => crate::drs_util::binary_string(bytes),
+        None => String::new(),
+    }
+}
+
+/// The text the free-form value editor started from, for blur-commit and
+/// Escape-revert comparisons. Refreshed only when editing (re)begins for this
+/// row — `refresh` (fresh buffer or the field regaining focus) or when the
+/// tracked id differs. Refreshing per frame instead would make
+/// `typed != original` true only on a keystroke landing on the exact blur
+/// frame, so a normal click-away silently discarded the typed value.
+fn free_edit_baseline(
+    tracked: &mut Option<(u32, String)>,
+    id: u32,
+    buffer: &str,
+    refresh: bool,
+) -> String {
+    if refresh || tracked.as_ref().map(|(open_id, _)| *open_id) != Some(id) {
+        *tracked = Some((id, buffer.to_owned()));
+    }
+    tracked
+        .as_ref()
+        .filter(|(open_id, _)| *open_id == id)
+        .map(|(_, text)| text.clone())
+        .unwrap_or_default()
+}
+
+fn value_display_text(
+    candidates: &[DropdownOption],
+    current: Option<&SettingValue>,
+    current_key: &Option<String>,
+    unknown_setting: bool,
+) -> String {
+    let matched = current_key
+        .as_deref()
+        .and_then(|key| candidates.iter().find(|option| option.key() == key))
+        .map(|option| option.display_text.clone());
+    let compact = current
+        .map(SettingValue::compact)
+        .unwrap_or_else(|| "<not set>".to_owned());
+    if let Some(name) = matched {
+        if unknown_setting && let Some(value) = current {
+            return format!("{} {}", value.compact(), name);
+        }
+        return name;
+    }
+    compact
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs
+// ---------------------------------------------------------------------------
+
+impl OriginalInspectorApp {
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        create_profile_dialog(self, ctx);
+        add_application_dialog(self, ctx);
+        bit_editor_dialog(self, ctx);
+        confirmation_dialogs(&mut self.inner, ctx);
+        about_dialog(&mut self.inner, ctx, &self.assets);
+    }
+}
+
+fn dialog_frame(theme: &NpiTheme) -> Frame {
+    Frame::new()
+        .fill(theme.popup_bg)
+        .stroke(Stroke::new(1.0, theme.border))
+        .corner_radius(10.0)
+        .inner_margin(Margin {
+            left: 16,
+            right: 16,
+            top: 14,
+            bottom: 14,
+        })
+}
+
+fn create_profile_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
+    if !app.inner.create_profile_open {
+        return;
+    }
+    let theme = NpiTheme::by_name(&app.inner.settings.theme);
+    let mut open = true;
+    let mut cancelled = false;
+    let mut submitted = false;
+    egui::Window::new(
+        egui::RichText::new("Create Profile").text_style(TextStyle::Name("Bold".into())),
+    )
+    .collapsible(false)
+    .pivot(Align2::CENTER_CENTER)
+    .default_pos(ctx.content_rect().center())
+    .resizable(false)
+    .frame(dialog_frame(&theme))
+    .open(&mut open)
+    .show(ctx, |ui| {
+        ui.label(egui::RichText::new(
+            "Enter a unique name for your new custom driver profile.",
+        ));
+        ui.add_space(6.0);
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut app.inner.new_profile_name)
+                .desired_width(320.0)
+                .hint_text("Profile name"),
+        );
+        // Enter submits like the Create button — including its non-empty
+        // guard, so an empty name can never be applied from the keyboard.
+        if field.lost_focus()
+            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+            && !app.inner.new_profile_name.trim().is_empty()
+        {
+            submitted = true;
+        }
+        // Focus once on open — every-frame requests trap Tab inside the field.
+        if app.inner.dialog_focus_requested {
+            field.request_focus();
+            app.inner.dialog_focus_requested = false;
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            submitted |= ui
+                .add_enabled(
+                    !app.inner.new_profile_name.trim().is_empty(),
+                    egui::Button::new(
+                        egui::RichText::new("Create")
+                            .text_style(TextStyle::Name("Bold".into()))
+                            .color(theme.green_dark),
+                    )
+                    .fill(theme.green),
+                )
+                .clicked();
+            cancelled |= ui.button("Cancel").clicked();
+        });
+    });
+    if cancelled {
+        open = false;
+    }
+    if submitted {
+        let name = app.inner.new_profile_name.trim().to_owned();
+        app.inner.create_profile(name);
+        open = false;
+    }
+    app.inner.create_profile_open = open && !submitted;
+}
+
+fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
+    if !app.inner.add_application_open {
+        return;
+    }
+    let theme = NpiTheme::by_name(&app.inner.settings.theme);
+    let mut open = true;
+    let mut cancelled = false;
+    let mut browse = false;
+    let mut submitted = false;
+    egui::Window::new(
+        egui::RichText::new("Add Application").text_style(TextStyle::Name("Bold".into())),
+    )
+    .collapsible(false)
+    .pivot(Align2::CENTER_CENTER)
+    .default_pos(ctx.content_rect().center())
+    .resizable(false)
+    .frame(dialog_frame(&theme))
+    .open(&mut open)
+    .show(ctx, |ui| {
+        ui.label("Enter the executable filename (e.g. game.exe), relative path or UWP ID.");
+        ui.add_space(6.0);
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut app.inner.new_application)
+                .desired_width(320.0)
+                .hint_text("Application"),
+        );
+        // Enter submits like the Add button — including its non-empty guard,
+        // so an empty application name can never be applied from the keyboard.
+        if field.lost_focus()
+            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+            && !app.inner.new_application.trim().is_empty()
+        {
+            submitted = true;
+        }
+        if app.inner.dialog_focus_requested {
+            field.request_focus();
+            app.inner.dialog_focus_requested = false;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Browse…").clicked() {
+                browse = true;
+            }
+        });
+        ui.label(egui::RichText::new("Optional fileInFolder hint:").size(12.0));
+        ui.add(
+            egui::TextEdit::singleline(&mut app.inner.new_find_file)
+                .desired_width(320.0)
+                .hint_text("Optional"),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            submitted |= ui
+                .add_enabled(
+                    !app.inner.new_application.trim().is_empty(),
+                    egui::Button::new(
+                        egui::RichText::new("Add")
+                            .text_style(TextStyle::Name("Bold".into()))
+                            .color(theme.green_dark),
+                    )
+                    .fill(theme.green),
+                )
+                .clicked();
+            cancelled |= ui.button("Cancel").clicked();
+        });
+    });
+    if cancelled {
+        open = false;
+    }
+    if browse
+        && let Some(path) = rfd::FileDialog::new()
+            .add_filter("Executable", &["exe"])
+            .pick_file()
+    {
+        // Upstream expects an exe name or UWP ID, not a full path — reduce
+        // the browse result to its filename and offer the directory as the
+        // fileInFolder hint when the user left that empty.
+        if let Some(file_name) = path.file_name().and_then(|name| name.to_str()) {
+            app.inner.new_application = file_name.to_owned();
+            if app.inner.new_find_file.trim().is_empty()
+                && let Some(parent) = path.parent().and_then(|dir| dir.to_str())
+                && !parent.is_empty()
+            {
+                app.inner.new_find_file = parent.to_owned();
+            }
+        } else {
+            app.inner.new_application = path.display().to_string();
+        }
+    }
+    if submitted {
+        let name_and_find = app.inner.new_application.trim().to_owned();
+        let find_file = app.inner.new_find_file.trim().to_owned();
+        app.inner
+            .add_application_dialog_confirm(name_and_find, find_file);
+        open = false;
+    }
+    app.inner.add_application_open = open && !submitted;
+}
+
+#[allow(clippy::needless_pass_by_ref_mut)]
+fn bit_editor_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
+    let Some(mut editor) = app.inner.bit_editor.take() else {
+        return;
+    };
+    let theme = NpiTheme::by_name(&app.inner.settings.theme);
+    let bits_total: u32 = if editor.setting_type == SettingType::Qword {
+        64
+    } else {
+        32
+    };
+    let hex_width = (bits_total / 4) as usize;
+    let bit_flags = bit_labels_for(&app.inner, editor.id, editor.setting_type);
+    let defined_bits = bit_flags.len();
+    let title = format!("Bit Value Editor — {}", editor.name);
+
+    let mut committed: Option<u64> = None;
+    let mut window_open = editor.open;
+    egui::Window::new(egui::RichText::new(title).text_style(TextStyle::Name("Bold".into())))
+        .open(&mut window_open)
+        .collapsible(false)
+        .resizable(true)
+        .frame(dialog_frame(&theme))
+        .default_size([760.0, 620.0])
+        .min_width(560.0)
+        .min_height(320.0)
+        .show(ctx, |ui| {
+            // Editable hex value, exactly like upstream's CurrentValueHex box.
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Value").color(theme.text_dim));
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut editor.hex_text)
+                        .id(Id::unique("bit-editor-hex"))
+                        .font(TextStyle::Monospace)
+                        .desired_width(170.0),
+                );
+                if response.changed()
+                    && let Some(parsed) = crate::drs_util::try_parse_qword(&editor.hex_text)
+                {
+                    editor.value = if bits_total == 32 {
+                        u64::from(parsed as u32)
+                    } else {
+                        parsed
+                    };
+                    // A Dword wraps past 32 bits while the hex field would keep
+                    // the wider typed value; rewrite it from the value that will
+                    // actually be committed so hex and decimal readouts agree.
+                    if bits_total == 32 && parsed > u64::from(u32::MAX) {
+                        editor.hex_text = crate::drs_util::dword_string(editor.value as u32);
+                    }
+                }
+                let valid = crate::drs_util::try_parse_qword(&editor.hex_text).is_some();
+                if !valid {
+                    ui.label(egui::RichText::new("invalid").color(theme.red));
+                }
+                // Decimal readout next to hex, for flag values that are easier to
+                // reason about in base 10.
+                ui.label(egui::RichText::new(format!("= {}", editor.value)).color(theme.text_dim));
+                if ui
+                    .small_button("Copy hex")
+                    .on_hover_text("Copy the hex value to the clipboard")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(editor.hex_text.clone());
+                }
+                ui.add_space(12.0);
+                ui.label(
+                    egui::RichText::new(format!("{defined_bits} of {bits_total} bits documented"))
+                        .color(theme.text_dim),
+                );
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut editor.filter)
+                    .id(Id::unique("bit-editor-filter"))
+                    .hint_text(egui::RichText::new("Filter bits…").color(theme.text_dim))
+                    .desired_width(f32::INFINITY),
+            );
+            ui.separator();
+
+            let filter = editor.filter.trim().to_lowercase();
+            let mut changed = false;
+            // Grow with the window instead of being pinned to a fixed height; the
+            // trailing separator and button row keep their space.
+            let list_height = (ui.available_height() - 52.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .max_height(list_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for bit in 0..bits_total {
+                        let mask = 1u64 << bit;
+                        let label = bit_flags.get(&bit).cloned().unwrap_or_default();
+                        if !filter.is_empty()
+                            && !label.to_lowercase().contains(&filter)
+                            && !format!("{bit}").contains(&filter)
+                        {
+                            continue;
+                        }
+                        let mut checked = editor.value & mask != 0;
+                        let (rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 24.0),
+                            Sense::click(),
+                        );
+                        let hovered = ui.rect_contains_pointer(rect);
+                        if hovered {
+                            ui.painter().rect_filled(rect, 4.0, theme.row_hover);
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let box_rect = Rect::from_center_size(
+                            Pos2::new(rect.left() + 14.0, rect.center().y),
+                            Vec2::splat(14.0),
+                        );
+                        let painter = &ui.painter_at(rect);
+                        painter.rect_filled(
+                            box_rect,
+                            3.0,
+                            if checked {
+                                theme.green
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                        );
+                        painter.rect_stroke(
+                            box_rect,
+                            3.0,
+                            Stroke::new(
+                                1.0,
+                                if checked {
+                                    theme.green
+                                } else {
+                                    theme.border_strong
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        if checked {
+                            icons::check(painter, shrink_rect(box_rect, 2.5), theme.green_dark);
+                        }
+                        painter.text(
+                            Pos2::new(rect.left() + 30.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            format!("{bit:>2}"),
+                            FontId::new(12.5, egui::FontFamily::Monospace),
+                            theme.text_dim,
+                        );
+                        painter.text(
+                            Pos2::new(rect.left() + 58.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            format!("0x{mask:0hex_width$X}"),
+                            FontId::new(12.5, egui::FontFamily::Monospace),
+                            if checked { theme.green } else { theme.text_dim },
+                        );
+                        let text_x = rect.left() + 76.0 + hex_width as f32 * 8.0;
+                        let font = FontId::new(13.0, egui::FontFamily::Proportional);
+                        painter.text(
+                            Pos2::new(text_x, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            truncate_to_width(
+                                painter,
+                                if label.is_empty() {
+                                    "—"
+                                } else {
+                                    label.as_str()
+                                },
+                                font.clone(),
+                                (rect.right() - text_x - 8.0).max(0.0),
+                            ),
+                            font,
+                            if label.is_empty() {
+                                theme.text_dim
+                            } else {
+                                theme.text_strong
+                            },
+                        );
+                        if resp.clicked() {
+                            checked = !checked;
+                            if checked {
+                                editor.value |= mask;
+                            } else {
+                                editor.value &= !mask;
+                            }
+                            changed = true;
+                        }
+                    }
+                });
+            if changed {
+                editor.hex_text = if bits_total == 32 {
+                    crate::drs_util::dword_string(editor.value as u32)
+                } else {
+                    crate::drs_util::qword_string(editor.value)
+                };
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Use value")
+                                .text_style(TextStyle::Name("Bold".into()))
+                                .color(theme.green_dark),
+                        )
+                        .fill(theme.green),
+                    )
+                    .clicked()
+                {
+                    committed = Some(editor.value);
+                }
+                if ui.button("Clear all bits").clicked() {
+                    editor.value = 0;
+                    editor.hex_text = if bits_total == 32 {
+                        crate::drs_util::dword_string(0)
+                    } else {
+                        crate::drs_util::qword_string(0)
+                    };
+                }
+                if ui
+                    .button("Select all bits")
+                    .on_hover_text("Set every bit")
+                    .clicked()
+                {
+                    editor.value = if bits_total == 64 {
+                        u64::MAX
+                    } else {
+                        u64::from(u32::MAX)
+                    };
+                    editor.hex_text = if bits_total == 32 {
+                        crate::drs_util::dword_string(editor.value as u32)
+                    } else {
+                        crate::drs_util::qword_string(editor.value)
+                    };
+                }
+                if ui.button("Close").clicked() {
+                    editor.open = false;
+                }
+            });
+
+            // Escape closes like the other dialogs — but only when the user is not
+            // editing a text field, where it belongs to the hex value or the bit
+            // filter instead of discarding uncommitted toggles.
+            let text_field_focused = ui.memory(|memory| {
+                memory.has_focus(Id::unique("bit-editor-hex"))
+                    || memory.has_focus(Id::unique("bit-editor-filter"))
+            });
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) && !text_field_focused {
+                editor.open = false;
+            }
+        });
+
+    if let Some(value) = committed {
+        let setting_value = if editor.setting_type == SettingType::Qword {
+            SettingValue::Qword(value)
+        } else {
+            SettingValue::Dword(value as u32)
+        };
+        app.inner.stage_value(editor.id, setting_value);
+        app.inner.edit_text.remove(&editor.id);
+    }
+    if editor.open && window_open {
+        app.inner.bit_editor = Some(editor);
+    }
+}
+
+/// Bit index -> human name, built from every predefined value that is a single
+/// mask. `Reference.xml` entries win because upstream's editor names bits from
+/// exactly that file (`BitEditorViewModel.GetMaskDescription`).
+fn bit_labels_for(app: &InspectorApp, id: u32, ty: SettingType) -> HashMap<u32, String> {
+    let meta = app.profile_meta_service.snapshot(id);
+    let values = if ty == SettingType::Qword {
+        &meta.qword_values
+    } else {
+        &meta.dword_values
+    };
+    let mut labels: HashMap<u32, String> = HashMap::new();
+    for value in values {
+        let raw = match &value.value {
+            crate::meta::SourcedValueKind::Dword(v) => u64::from(*v),
+            crate::meta::SourcedValueKind::Qword(v) => *v,
+            _ => continue,
+        };
+        if raw == 0 || raw & (raw - 1) != 0 {
+            continue;
+        }
+        labels
+            .entry(raw.trailing_zeros())
+            .or_insert_with(|| clean_bit_name(&value.name));
+    }
+    if let Some(reference) = app.profile_meta_service.sources().reference.as_ref()
+        && let Some(entry) = reference.entries.get(&id)
+    {
+        for (name, value) in &entry.values {
+            if *value != 0 && value & (value - 1) == 0 {
+                labels.insert(value.trailing_zeros(), clean_bit_name(name));
+            }
+        }
+    }
+    labels
+}
+
+/// Upstream trims everything from the first "(" of a mask's friendly name.
+fn clean_bit_name(name: &str) -> String {
+    match name.find('(') {
+        Some(index) => name[..index].trim_end().to_owned(),
+        None => name.trim().to_owned(),
+    }
+}
+
+fn confirmation_dialogs(app: &mut InspectorApp, ctx: &egui::Context) {
+    // One modal per frame keeps focus deterministic. FIFO: the first-queued
+    // confirmation is answered first, like upstream's sequential message pump
+    // — popping from the back answered the newest prompt while older ones
+    // waited their turn.
+    let Some(confirmation) = app.confirmations.pop_front() else {
+        return;
+    };
+    let mut result: Option<bool> = None;
+    let theme = NpiTheme::by_name(&app.settings.theme);
+    let frame = dialog_frame(&theme);
+    let modal = match &confirmation {
+        Confirmation::RestoreProfile(_) => {
+            egui::Modal::new(egui::Id::unique("confirm-restore-profile"))
+                .frame(frame)
+                .show(ctx, |ui| {
+                    ui.label("Restore profile to NVIDIA driver defaults?");
+                    dialog_buttons(ui, &theme, &mut result);
+                })
+        }
+        Confirmation::RestoreAll => egui::Modal::new(egui::Id::unique("confirm-restore-all"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.label("Really restore ALL profiles to driver defaults?");
+                dialog_buttons(ui, &theme, &mut result);
+            }),
+        Confirmation::DeleteProfile(name) => {
+            let prompt = format!(
+                "Really delete this profile?\r\n\r\nNote: NVIDIA predefined profiles can not be restored until next driver installation!\n\n{name}"
+            );
+            egui::Modal::new(egui::Id::unique("confirm-delete-profile"))
+                .frame(frame)
+                .show(ctx, move |ui| {
+                    ui.label(prompt.clone());
+                    dialog_buttons(ui, &theme, &mut result);
+                })
+        }
+        Confirmation::RemoveApplication { .. } => {
+            egui::Modal::new(egui::Id::unique("confirm-remove-app"))
+                .frame(frame)
+                .show(ctx, |ui| {
+                    ui.label("Remove application from profile?");
+                    dialog_buttons(ui, &theme, &mut result);
+                })
+        }
+        Confirmation::ImportPrompt { paths, suggested } => {
+            let files = paths
+                .iter()
+                .map(|entry| entry.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            // Preselect order follows the explicit request, else the
+            // persisted preference: keyboard users land on the right
+            // button, mouse users still see a marked default.
+            let suggested = suggested.unwrap_or(app.import_hint());
+            egui::Modal::new(egui::Id::unique("import-prompt"))
+                .frame(frame)
+                .show(ctx, |ui| {
+                    ui.label("How should the selected profiles be imported?");
+                    ui.monospace(files);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let replace_label = if suggested == ImportMode::Replace {
+                            "● Replace"
+                        } else {
+                            "○ Replace"
+                        };
+                        let merge_label = if suggested == ImportMode::Merge {
+                            "● Merge"
+                        } else {
+                            "○ Merge"
+                        };
+                        if ui.button(replace_label).clicked() {
+                            app.dispatch_import(paths.clone(), NipImportMode::Replace);
+                            result = Some(true);
+                        }
+                        if ui.button(merge_label).clicked() {
+                            app.dispatch_import(paths.clone(), NipImportMode::Merge);
+                            result = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            result = Some(false);
+                        }
+                    });
+                })
+        }
+    };
+    // Escape and a backdrop click close the modal and mean "decline" — every
+    // prompt here has cancel semantics (the import prompt also offers an
+    // explicit Cancel button). `should_close` consumes the Escape key, so it
+    // cannot leak into shortcuts behind the modal.
+    if result.is_none() && modal.should_close() {
+        result = Some(false);
+    }
+    match result {
+        Some(true) => app.execute_confirmation(&confirmation),
+        // Declined prompts are discarded; unanswered ones (None) stay queued so
+        // the modal reopens on the next frame until the user decides.
+        None => app.confirmations.push_front(confirmation),
+        Some(false) => {}
+    }
+}
+
+fn dialog_buttons(ui: &mut Ui, theme: &NpiTheme, result: &mut Option<bool>) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new("Yes")
+                        .text_style(TextStyle::Name("Bold".into()))
+                        .color(theme.green_dark),
+                )
+                .fill(theme.green),
+            )
+            .clicked()
+        {
+            *result = Some(true);
+        }
+        if ui.button("No").clicked() {
+            *result = Some(false);
+        }
+    });
+}
+
+fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context, assets: &Assets) {
+    if !app.about_open {
+        return;
+    }
+    let theme = NpiTheme::by_name(&app.settings.theme);
+    let mut open = true;
+    egui::Window::new(
+        egui::RichText::new("About nvoxide").text_style(TextStyle::Name("Bold".into())),
+    )
+    .open(&mut open)
+    .collapsible(false)
+    .resizable(false)
+    .pivot(Align2::CENTER_CENTER)
+    .default_pos(ctx.content_rect().center())
+    .frame(dialog_frame(&theme))
+    .show(ctx, |ui| {
+        ui.set_width(520.0);
+        // Taller than the smallest window allows, so the content scrolls and the
+        // title bar with its close button always stays reachable.
+        let max_height = ctx.content_rect().height() - 120.0;
+        egui::ScrollArea::vertical()
+            .min_scrolled_height(max_height)
+            .max_height(max_height)
+            .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(logo) = &assets.logo {
+                    ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(36.0)));
+                }
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("nvoxide").text_style(TextStyle::Name(
+                        "Bold".into(),
+                    )));
+                    ui.weak(concat!("A Rust rewrite of Nvidia Profile Inspector — Version ", env!("CARGO_PKG_VERSION")));
+                });
+            });
+            ui.separator();
+            ui.weak("Based on the original NVIDIA Profile Inspector by Orbmu2k:");
+            ui.hyperlink_to("Original project / releases", RELEASES_URL_ABOUT);
+            ui.separator();
+            ui.label(
+                egui::RichText::new("APPEARANCE")
+                    .text_style(TextStyle::Name("BoldSmall".into()))
+                    .color(theme.green),
+            );
+            for (label, theme_name) in [
+                ("Dark (NVIDIA)", "DarkTheme.xaml"),
+                ("Midnight", "MidnightTheme.xaml"),
+                ("Slate Light", "SlateLightTheme.xaml"),
+                ("Clean White", "CleanWhiteTheme.xaml"),
+            ] {
+                let selected = app.settings.theme == theme_name;
+                if menu_item_selected(ui, &theme, label, selected, ui.available_width()) {
+                    app.settings.theme = theme_name.to_owned();
+                    let density = Density::from_settings(&app.settings.display_density);
+                    apply_upstream_theme(ctx.clone(), theme_name, density);
+                    app.dirty_settings = true;
+                }
+            }
+            ui.add_space(4.0);
+            about_section_label(ui, &theme, "DENSITY");
+            for (label, density) in [
+                ("Modern — comfortable spacing", crate::settings::DisplayDensity::Modern),
+                ("Compact — dense rows", crate::settings::DisplayDensity::Compact),
+            ] {
+                let selected = app.settings.density() == density;
+                if menu_item_selected(ui, &theme, label, selected, ui.available_width()) {
+                    app.settings.set_density(density);
+                    let density_value = Density::from_settings(&app.settings.display_density);
+                    apply_upstream_theme(ctx.clone(), &app.settings.theme, density_value);
+                    app.dirty_settings = true;
+                }
+            }
+            ui.separator();
+            about_section_label(ui, &theme, "SETTING CATALOGS");
+            ui.weak("Names, groups and descriptions are built in. A file with the same name next to the application replaces the built-in one.");
+            for (file_name, external) in &app.catalog_origins {
+                match external {
+                    Some(path) => ui
+                        .colored_label(theme.gold, format!("{file_name}: custom file in use"))
+                        .on_hover_text(path.display().to_string()),
+                    None => ui.label(format!("{file_name}: built-in")),
+                };
+            }
+            ui.separator();
+            if crate::updates::RELEASES_PUBLISHED {
+                about_updates_section(app, ui, &theme);
+                ui.separator();
+            }
+            ui.label(
+                egui::RichText::new("SHORTCUTS")
+                    .text_style(TextStyle::Name("BoldSmall".into()))
+                    .color(theme.green),
+            );
+            for (keys, what) in [
+                ("Ctrl+F", "Focus the search field"),
+                ("Ctrl+S", "Apply staged changes"),
+                ("Ctrl+R", "Rescan profiles"),
+                ("Ctrl+Alt+D", "Toggle developer mode"),
+                ("Esc", "Clear the search field"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(keys)
+                            .monospace()
+                            .color(theme.text_strong),
+                    );
+                    ui.label(egui::RichText::new(what).color(theme.text_dim));
+                });
+            }
+            ui.separator();
+            ui.weak("List options and dropdown value sources live in the filter button next to the search field.");
+        });
+    });
+    app.about_open = open;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use crate::meta::{SettingMeta, Source, SourcedValue, SourcedValueKind};
+
+    fn meta_with(values: &[u32]) -> SettingMeta {
+        meta_from(Source::Reference, values)
+    }
+
+    fn meta_from(source: Source, values: &[u32]) -> SettingMeta {
+        let _ = source;
+        SettingMeta {
+            id: 0x00D5_5F7D,
+            setting_type: SettingType::Dword,
+            name: Some("Test".into()),
+            group_name: None,
+            alternate_names: None,
+            description: String::new(),
+            is_api_exposed: true,
+            is_setting_hidden: false,
+            default_value: None,
+            dword_values: values
+                .iter()
+                .enumerate()
+                .map(|(pos, value)| SourcedValue {
+                    source,
+                    pos,
+                    name: format!("v{value}"),
+                    value: SourcedValueKind::Dword(*value),
+                })
+                .collect(),
+            qword_values: Vec::new(),
+            string_values: Vec::new(),
+            binary_values: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn bit_editor_unlocks_only_for_bitmask_settings() {
+        // Free-form integer settings (Antialiasing/AO compatibility, rBAR flags)
+        // carry no predefined values at all.
+        assert!(bit_editor_applies(&meta_with(&[]), SettingType::Dword));
+        // Flag settings expose many individual masks.
+        assert!(bit_editor_applies(
+            &meta_with(&[0x1, 0x2, 0x4, 0x8, 0x10, 0x20]),
+            SettingType::Dword
+        ));
+        // Plain enumerations (Vertical Sync) must keep the button greyed out.
+        assert!(!bit_editor_applies(
+            &meta_with(&[0x0841_6747, 0x4781_4940, 0x1888_8888, 0x6092_5292]),
+            SettingType::Dword
+        ));
+        // On/off pairs are not bitmasks either.
+        assert!(!bit_editor_applies(
+            &meta_with(&[0x0, 0x1]),
+            SettingType::Dword
+        ));
+        // Non-integer settings never qualify.
+        assert!(!bit_editor_applies(
+            &meta_with(&[]),
+            SettingType::WideString
+        ));
+    }
+
+    #[test]
+    fn scanned_values_do_not_lock_the_bit_editor() {
+        // Compatibility-bit settings are documented with an empty value list but
+        // occur in hundreds of predefined profiles, so the scan source reports a
+        // pile of arbitrary raw values for them. Those must not count.
+        let scanned = meta_from(
+            Source::Scanned,
+            &[
+                0x00D5_5F7D,
+                0x0000_0041,
+                0x0000_00C1,
+                0x1234_5678,
+                0x0000_0004,
+            ],
+        );
+        assert!(bit_editor_applies(&scanned, SettingType::Dword));
+    }
+
+    fn options() -> Vec<DropdownOption> {
+        vec![DropdownOption {
+            display_text: "Enabled".into(),
+            key: "d1".into(),
+            kind: ValueKindSel::Dword,
+            dword: 1,
+            qword: 1,
+            text: "Enabled".into(),
+            bytes: Vec::new(),
+        }]
+    }
+
+    #[test]
+    fn value_input_accepts_names_hex_and_decimal() {
+        let candidates = options();
+        assert_eq!(
+            parse_value_input(SettingType::Dword, &candidates, "Enabled"),
+            Some(SettingValue::Dword(1))
+        );
+        assert_eq!(
+            parse_value_input(SettingType::Dword, &candidates, "0x00000001"),
+            Some(SettingValue::Dword(1))
+        );
+        assert_eq!(
+            parse_value_input(SettingType::Dword, &candidates, " 0x0000000A "),
+            Some(SettingValue::Dword(10))
+        );
+        assert_eq!(
+            parse_value_input(SettingType::Dword, &candidates, "42"),
+            Some(SettingValue::Dword(42))
+        );
+        assert_eq!(
+            parse_value_input(SettingType::Dword, &candidates, "nonsense"),
+            None
+        );
+        assert_eq!(
+            parse_value_input(SettingType::Qword, &candidates, "0x0000000000000FF0"),
+            Some(SettingValue::Qword(0xFF0))
+        );
+    }
+
+    /// Regression test for the inline value editor pushing the rows below it up:
+    /// `Ui::scope_builder` advances the parent cursor by the child's height, so
+    /// the selected row used to overlap its successor. `Ui::place` must not.
+    #[test]
+    fn compact_density_is_tighter_than_modern() {
+        assert_eq!(Density::Modern.row_height(), 30.0);
+        assert_eq!(Density::Compact.row_height(), 26.0);
+        assert_eq!(Density::Modern.header_height(), 30.0);
+        assert_eq!(Density::Compact.header_height(), 24.0);
+        for density in [Density::Modern, Density::Compact] {
+            // The inline editor is 6 points lower than its row and must still
+            // hold one line of Segoe UI (line height 1.33 em).
+            assert!(density.row_height() - 6.0 >= density.row_font() * 1.33);
+        }
+        assert!(Density::Compact.row_font() < Density::Modern.row_font());
+        assert!(Density::Compact.toolbar_height() < Density::Modern.toolbar_height());
+        assert!(Density::Compact.search_height() < Density::Modern.search_height());
+        assert!(Density::Compact.chip_height() < Density::Modern.chip_height());
+    }
+
+    #[test]
+    fn inline_editor_does_not_shift_following_rows() {
+        let ctx = egui::Context::default();
+        let mut rects: Vec<Rect> = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let row_h = Density::Modern.row_height();
+                for index in 0..3 {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(400.0, row_h), Sense::click());
+                    rects.push(rect);
+                    if index == 1 {
+                        // The selected row hosts the editable value combo.
+                        let inner = Rect::from_min_max(
+                            Pos2::new(rect.left() + 100.0, rect.top() + 2.0),
+                            Pos2::new(rect.right() - 20.0, rect.bottom() - 2.0),
+                        );
+                        let mut text = String::from("0x00000001");
+                        ui.place(inner, egui::TextEdit::singleline(&mut text));
+                    }
+                }
+            });
+        });
+        // The headless pass still produces font-atlas deltas; epaint panics if
+        // they are dropped unhandled.
+        output.textures_delta.clear();
+
+        assert_eq!(rects.len(), 3);
+        for pair in rects.windows(2) {
+            let pitch = pair[1].top() - pair[0].top();
+            assert!(
+                (pitch - Density::Modern.row_height()).abs() < 0.5,
+                "row pitch must stay {} regardless of inline editors, got {pitch}",
+                Density::Modern.row_height()
+            );
+        }
+    }
+
+    #[test]
+    fn unset_integer_rows_render_a_zero_value() {
+        // Upstream never shows "<not set>" for DWORD/QWORD settings; the value
+        // column falls back to the metadata default, which is zero.
+        assert_eq!(
+            value_display_text(&[], zero_default(SettingType::Dword).as_ref(), &None, false),
+            "0x00000000"
+        );
+        assert_eq!(
+            value_display_text(&[], zero_default(SettingType::Qword).as_ref(), &None, false),
+            "0x0000000000000000"
+        );
+        assert_eq!(
+            raw_value_text_of(zero_default(SettingType::Dword).as_ref()),
+            "0x00000000"
+        );
+        // Strings and binaries keep the explicit marker rather than a blank cell.
+        assert!(zero_default(SettingType::WideString).is_none());
+        assert!(zero_default(SettingType::Binary).is_none());
+    }
+
+    /// egui silently ignores `TextEdit::margin` once a custom frame is set (the
+    /// frame's own inner margin wins), which put the search text underneath the
+    /// magnifier icon. The padding has to travel on the frame.
+    #[test]
+    fn frameless_text_edit_honours_frame_padding() {
+        let ctx = egui::Context::default();
+        let mut offsets: Vec<f32> = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for left in [0i8, 36i8] {
+                    let mut text = String::new();
+                    let edit = egui::TextEdit::singleline(&mut text)
+                        .hint_text("hint")
+                        .frame(Frame::NONE.inner_margin(Margin {
+                            left,
+                            right: 10,
+                            top: 9,
+                            bottom: 9,
+                        }));
+                    let shown = edit.show(ui);
+                    offsets.push(shown.galley_pos.x - shown.response.rect.left());
+                }
+            });
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(offsets.len(), 2);
+        let delta = offsets[1] - offsets[0];
+        assert!(
+            (delta - 36.0).abs() < 1.0,
+            "frame padding must inset the text; got {offsets:?} (delta {delta})"
+        );
+    }
+
+    #[test]
+    fn bit_name_cleanup_matches_upstream() {
+        assert_eq!(clean_bit_name("Force AA (DX9 only)"), "Force AA");
+        assert_eq!(clean_bit_name("  Plain  "), "Plain");
+    }
+
+    /// Regression: the free-form value editor cloned its "original" text every
+    /// frame, so `typed != original` held only when a keystroke landed on the
+    /// exact blur frame — normal click-away silently discarded the edit. The
+    /// baseline must be snapshotted when editing starts and stay stable while
+    /// the user types.
+    #[test]
+    fn free_form_editor_baseline_is_stable_while_typing() {
+        let mut tracked: Option<(u32, String)> = None;
+        // The editor opens: the buffer content becomes the baseline.
+        assert_eq!(
+            free_edit_baseline(&mut tracked, 7, "0x00000001", true),
+            "0x00000001"
+        );
+        // Later frames (user typing) must not refresh the baseline.
+        assert_eq!(
+            free_edit_baseline(&mut tracked, 7, "0x000000AB", false),
+            "0x00000001"
+        );
+        assert_eq!(
+            free_edit_baseline(&mut tracked, 7, "0x0000ABCD", false),
+            "0x00000001"
+        );
+        // Clicking back into the field restarts the edit from the buffer.
+        assert_eq!(
+            free_edit_baseline(&mut tracked, 7, "0x000000AB", true),
+            "0x000000AB"
+        );
+        // Another row's editor gets its own baseline.
+        assert_eq!(free_edit_baseline(&mut tracked, 9, "text", false), "text");
+        assert_eq!(
+            free_edit_baseline(&mut tracked, 7, "0x000000AB", false),
+            "0x000000AB"
+        );
+    }
+
+    /// The ellipsis search was rewritten from "drop one character per layout
+    /// pass" to a binary search; the result must be unchanged and must stay
+    /// within the budget for the very long scan-sourced value labels.
+    #[test]
+    fn truncation_fits_the_budget_and_keeps_a_prefix() {
+        let ctx = egui::Context::default();
+        let mut results: Vec<(String, f32, f32)> = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let painter = ui.painter().clone();
+                let font = FontId::new(13.0, egui::FontFamily::Proportional);
+                let long: String = std::iter::repeat_n("Profile Name, ", 400).collect();
+                for (text, budget) in [
+                    ("short", 500.0f32),
+                    ("Antialiasing - Compatibility", 60.0),
+                    (long.as_str(), 220.0),
+                    ("x", 0.0),
+                ] {
+                    let cut = truncate_to_width(&painter, text, font.clone(), budget);
+                    let width = painter
+                        .layout_no_wrap(cut.clone(), font.clone(), Color32::WHITE)
+                        .size()
+                        .x;
+                    results.push((cut, width, budget));
+                }
+            });
+        });
+        output.textures_delta.clear();
+
+        let (short, _, _) = &results[0];
+        assert_eq!(short, "short", "text that fits must come back untouched");
+        for (cut, width, budget) in &results[1..] {
+            assert!(
+                *width <= *budget + 0.5,
+                "{cut:?} is {width} wide, budget {budget}"
+            );
+        }
+        let (clipped, _, _) = &results[1];
+        assert!(
+            clipped.ends_with('…') && clipped.starts_with("Antial"),
+            "got {clipped:?}"
+        );
+        assert_eq!(results[3].0, "", "a zero budget yields no text at all");
+    }
+
+    #[test]
+    fn only_the_value_column_follows_the_window_width() {
+        for total in [1000.0f32, 1280.0, 2400.0] {
+            let layout = column_boundaries(0.0, total, 440.0, 176.0);
+            assert_eq!(layout.name_boundary, 440.0);
+            assert_eq!(total - layout.hex_boundary, 176.0);
+            assert!(layout.value_right > layout.value_x);
+        }
+    }
+
+    #[test]
+    fn column_boundaries_keep_minimum_widths() {
+        // Oversized, negative and corrupt widths leave room for all columns.
+        for (name, hex) in [
+            (9e9, 9e9),
+            (-5.0, -5.0),
+            (f32::NAN, f32::NAN),
+            (9e9, 0.0),
+            (0.0, 9e9),
+        ] {
+            let layout = column_boundaries(100.0, 1000.0, name, hex);
+            assert!(layout.name_boundary - 100.0 - NAME_GUTTER >= MIN_NAME_TEXT);
+            assert!(layout.hex_boundary - layout.name_boundary >= MIN_VALUE_TEXT);
+            assert!(1100.0 - layout.hex_boundary >= MIN_HEX_WIDTH);
+        }
+        // Narrow lists floor at 320 points without inverting the dividers.
+        let narrow = column_boundaries(100.0, 200.0, 0.0, 0.0);
+        assert_eq!(narrow.width, 320.0);
+        assert!(narrow.name_boundary <= narrow.hex_boundary);
+    }
+
+    /// Feeds pointer events to a divider and returns (dragged distance,
+    /// double-click seen).
+    fn drive_column_handle(events: &[(f64, egui::Event)]) -> (f32, bool) {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0));
+        let mut dragged = 0.0;
+        let mut double_clicked = false;
+        let warm_up = std::iter::once((0.0, None));
+        for (time, event) in warm_up.chain(
+            events
+                .iter()
+                .map(|(time, event)| (*time, Some(event.clone()))),
+        ) {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events: event.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let rect = Rect::from_center_size(Pos2::new(200.0, 50.0), Vec2::new(10.0, 26.0));
+                let handle = column_handle(ui, rect, Id::unique("test-handle"));
+                dragged += handle.drag_delta().x;
+                double_clicked |= handle.double_clicked();
+            });
+            output.textures_delta.clear();
+        }
+        (dragged, double_clicked)
+    }
+
+    /// Clicks into a picker row at `x` and returns (row clicked, star clicked).
+    fn click_picker_row(kind: ProfileKind, x: f32) -> (bool, bool) {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.spacing.item_spacing = Vec2::ZERO);
+        let assets = Assets {
+            logo: None,
+            predefined: None,
+            globe: None,
+            person: None,
+            gear: None,
+        };
+        let theme = NpiTheme::by_name("DarkTheme.xaml");
+        let entry = PickerEntry {
+            name: "Doom".into(),
+            kind,
+        };
+        let pos = Pos2::new(x, 13.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut result = (false, false);
+        for (step, event) in [
+            None,
+            Some(egui::Event::PointerMoved(pos)),
+            Some(button(true)),
+            Some(button(false)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0))),
+                time: Some(step as f64 * 0.05),
+                events: event.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let (row, star) = picker_row(
+                    ui,
+                    &theme,
+                    &assets,
+                    &entry,
+                    26.0,
+                    false,
+                    false,
+                    false,
+                    Some("Steam"),
+                );
+                result.0 |= row.clicked();
+                result.1 |= star;
+            });
+            output.textures_delta.clear();
+        }
+        result
+    }
+
+    #[test]
+    fn the_star_of_a_picker_row_does_not_open_the_profile() {
+        assert_eq!(
+            click_picker_row(ProfileKind::Predefined, 382.0),
+            (false, true)
+        );
+        assert_eq!(
+            click_picker_row(ProfileKind::Predefined, 100.0),
+            (true, false)
+        );
+        // The global profile has no star, so the whole row opens it.
+        assert_eq!(click_picker_row(ProfileKind::Global, 382.0), (true, false));
+    }
+
+    #[test]
+    fn ctrl_d_marks_a_favorite_but_ctrl_alt_d_does_not() {
+        for (alt, expected) in [(false, true), (true, false)] {
+            let modifiers = egui::Modifiers {
+                alt,
+                ..egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+            };
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key {
+                        key: egui::Key::D,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut seen = false;
+            let mut output = ctx.run_ui(input, |ui| seen |= ui.input(favorite_shortcut));
+            output.textures_delta.clear();
+            assert_eq!(seen, expected);
+        }
+    }
+
+    fn primary_button(pressed: bool, x: f32) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: Pos2::new(x, 50.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn column_handle_reports_double_clicks() {
+        let (_, double_clicked) = drive_column_handle(&[
+            (0.10, egui::Event::PointerMoved(Pos2::new(200.0, 50.0))),
+            (0.15, primary_button(true, 200.0)),
+            (0.20, primary_button(false, 200.0)),
+            (0.25, primary_button(true, 200.0)),
+            (0.30, primary_button(false, 200.0)),
+        ]);
+        assert!(double_clicked, "double-click must reach the auto-fit");
+    }
+
+    #[test]
+    fn column_handle_follows_the_pointer_when_dragged() {
+        let (dragged, double_clicked) = drive_column_handle(&[
+            (0.10, egui::Event::PointerMoved(Pos2::new(200.0, 50.0))),
+            (0.15, primary_button(true, 200.0)),
+            (0.20, egui::Event::PointerMoved(Pos2::new(230.0, 50.0))),
+            (0.25, egui::Event::PointerMoved(Pos2::new(260.0, 50.0))),
+            (0.30, primary_button(false, 260.0)),
+        ]);
+        assert_eq!(dragged, 60.0);
+        assert!(!double_clicked);
+    }
+}

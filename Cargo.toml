@@ -1,0 +1,75 @@
+[package]
+name = "nvoxide"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A Rust rewrite of Nvidia Profile Inspector"
+license = "MIT"
+repository = "https://github.com/aufkrawall/nvoxide"
+publish = false
+
+[[bin]]
+name = "nvoxide"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22.1"
+# CPU renderer only, from the egui-clearcpu fork (see [patch.crates-io] below).
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "links", "persistence", "software"] }
+# Only for `set_pointer_stable_rect`; eframe pulls it in anyway.
+egui-winit = { version = "0.38.1", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+libloading = "0.9.0"
+quick-xml = { version = "0.42.0", features = ["serialize"] }
+rfd = "0.17.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+[build-dependencies]
+# Icon and version information of the Windows executable.
+winresource = "0.1"
+
+# Windowing backends are implicit on Windows; Linux (e.g. WSLg) needs them enabled explicitly.
+# On Linux the shared build then only fails at runtime when NVIDIA's nvapi64.dll is absent.
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.55"
+# DirectWrite's ClearType parameters for sub-pixel text (src/text_rendering.rs).
+windows = { version = "0.62", features = [
+    "Win32_Graphics_DirectWrite",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["x11", "wayland"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = "warn"
+redundant_clone = { level = "warn", priority = 1 }
+large_enum_variant = { level = "allow", priority = 1 }
+
+# Every egui crate in Cargo.lock must come from the fork, all from the same tag;
+# patching only some of them puts two incompatible copies of egui in the build.
+# Check with `cargo tree -d` after changing the tag.
+[patch.crates-io]
+ecolor = { git = "https://github.com/aufkrawall/egui-clearcpu", tag = "0.38.1-clearcpu.8" }
+eframe = { git = "https://github.com/aufkrawall/egui-clearcpu", tag = "0.38.1-clearcpu.8" }
+egui = { git = "https://github.com/aufkrawall/egui-clearcpu", tag = "0.38.1-clearcpu.8" }
+egui-winit = { git = "https://github.com/aufkrawall/egui-clearcpu", tag = "0.38.1-clearcpu.8" }
+emath = { git = "https://github.com/aufkrawall/egui-clearcpu", tag = "0.38.1-clearcpu.8" }
+epaint = { git = "https://github.com/aufkrawall/egui-clearcpu", tag = "0.38.1-clearcpu.8" }
+epaint_default_fonts = { git = "https://github.com/aufkrawall/egui-clearcpu", tag = "0.38.1-clearcpu.8" }

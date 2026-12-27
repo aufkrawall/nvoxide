@@ -1,0 +1,24 @@
+# Build output
+/target/
+/dist/
+/nvoxide-*.zip
+__pycache__/
+
+# Setting catalogs, downloaded and checked by build.py
+/assets/CustomSettingNames.xml
+/assets/Reference.xml
+
+# Local settings, tool paths and agent state
+/settings.xml
+/nvoxide.xml
+/tool-paths.env
+/debug-tool-manifest.json
+/.claude/
+
+# Editors and debuggers
+.vs/
+.vscode/
+.idea/
+*.pdb
+*.dmp
+*.log

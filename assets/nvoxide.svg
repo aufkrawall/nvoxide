@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>nvoxide</title>
+  <defs><linearGradient id="c" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="8" y2="248"><stop offset="0.0" stop-color="#F0A576"/><stop offset="0.42" stop-color="#C8703F"/><stop offset="0.68" stop-color="#8F7355"/><stop offset="1.0" stop-color="#2F8576"/></linearGradient>
+  <linearGradient id="p" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="8" y2="248"><stop offset="0.0" stop-color="#8CE8D0"/><stop offset="0.5" stop-color="#46BCA3"/><stop offset="1.0" stop-color="#1F7A6C"/></linearGradient></defs>
+  <path d="M128 8A120 120 0 0 0 128 248V190A62 62 0 0 1 128 66Z" fill="url(#c)"/>
+  <path d="M128 8A120 120 0 0 1 128 248V190A62 62 0 0 0 128 66Z" fill="url(#p)"/>
+</svg>

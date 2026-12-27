@@ -1,0 +1,553 @@
+//! Worker-thread plumbing between the UI thread and the NVAPI/mock backend.
+
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+};
+
+use eframe::egui;
+
+use crate::{
+    meta::DriverMetaEntry,
+    model::{ProfileData, ProfileEdits, ProfileSummary},
+    nip::{NipImportMode, NipProfiles, profile_to_nip},
+    nvapi::{NvApiError, Result as NvResult, ScanOutput},
+};
+
+/// Storage abstraction implemented by the real NVAPI binding (`nvapi::NvApi`) and
+/// by the deterministic `mock::MockNvApi` used for `-mock` / CI runs.
+pub trait Backend {
+    fn driver_version(&mut self) -> NvResult<(u32, String)>;
+    fn profiles(&mut self) -> NvResult<Vec<ProfileSummary>>;
+    fn all_profiles(&mut self) -> NvResult<Vec<ProfileSummary>>;
+    fn total_profile_count(&mut self) -> NvResult<usize>;
+    /// Loads a profile. `resolve_ids` are additionally read with `DRS_GetSetting`
+    /// so inherited/default values show up like they do upstream, where every
+    /// known setting id is queried rather than only the profile's own entries.
+    fn profile(&mut self, name: &str, resolve_ids: &[u32]) -> NvResult<ProfileData>;
+    fn apply_edits(&mut self, profile: &str, edits: &ProfileEdits) -> NvResult<()>;
+    fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode) -> NvResult<()>;
+    fn restore_profile(&mut self, profile: &str) -> NvResult<()>;
+    fn restore_all(&mut self) -> NvResult<()>;
+    fn create_profile(&mut self, name: &str) -> NvResult<()>;
+    fn delete_profile(&mut self, name: &str) -> NvResult<()>;
+    fn add_application(
+        &mut self,
+        profile: &str,
+        executable: &str,
+        find_file: Option<&str>,
+    ) -> NvResult<()>;
+    fn delete_application(&mut self, profile: &str, executable: &str) -> NvResult<()>;
+    fn save_text(&mut self, path: &std::path::Path) -> NvResult<()>;
+    fn load_text(&mut self, path: &std::path::Path) -> NvResult<()>;
+    fn available_setting_ids(&mut self) -> NvResult<Vec<u32>>;
+    fn setting_name(&mut self, id: u32) -> NvResult<String>;
+    fn describe_settings(&mut self, ids: &[u32]) -> Vec<(u32, DriverMetaEntry)>;
+    fn scan_profiles(
+        &mut self,
+        just_modified: bool,
+        progress: &mut dyn FnMut(u32),
+    ) -> NvResult<ScanOutput>;
+    /// Name of the profile that applies to each executable of each game, if any.
+    fn find_profiles_by_path(
+        &mut self,
+        games: &[Vec<PathBuf>],
+    ) -> NvResult<Vec<Vec<Option<String>>>>;
+    #[allow(dead_code)] // available through Backend for future conflict reporting
+    fn find_profiles_using_application(&mut self, application: &str) -> Vec<String>;
+}
+
+/// For each game, the profile of each of its executables.
+pub type ExecutableProfiles = Vec<Vec<Option<String>>>;
+
+/// Identifies the games of a lookup: consecutive ones, from `first` on, of the
+/// numbered search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameRequest {
+    pub search: u32,
+    pub first: usize,
+}
+
+#[derive(Debug)]
+pub enum DriverCommand {
+    RefreshProfiles,
+    LoadProfile {
+        name: String,
+        resolve_ids: Vec<u32>,
+    },
+    ApplyEdits {
+        profile: String,
+        edits: ProfileEdits,
+    },
+    CreateProfile(String),
+    DeleteProfile(String),
+    RestoreProfile(String),
+    RestoreAll,
+    AddApplication {
+        profile: String,
+        executable: String,
+        find_file: Option<String>,
+    },
+    DeleteApplication {
+        profile: String,
+        executable: String,
+    },
+    ImportNip {
+        paths: Vec<PathBuf>,
+        mode: NipImportMode,
+    },
+    ExportNip {
+        profiles: Vec<String>,
+        path: PathBuf,
+        include_predefined: bool,
+    },
+    ExportCustomized {
+        path: PathBuf,
+    },
+    ExportNvidiaText(PathBuf),
+    ImportNvidiaText(PathBuf),
+    Scan {
+        just_modified: bool,
+    },
+    Describe(Vec<u32>),
+    /// Looks up the profiles of games by their executables; answered by
+    /// `GamesMatched` with the same `request`.
+    MatchGames {
+        request: GameRequest,
+        executables: Vec<Vec<PathBuf>>,
+    },
+    Shutdown,
+}
+
+#[derive(Debug)]
+pub enum DriverEvent {
+    Ready {
+        driver_version: u32,
+        branch: String,
+        profiles: Vec<ProfileSummary>,
+        total_profiles: usize,
+        setting_ids: Vec<u32>,
+        /// A non-fatal warning: the backend recovered but something is off
+        /// (e.g. the profile enumeration was short). Shown in the status line
+        /// rather than as an error popup.
+        warning: Option<String>,
+    },
+    Profiles(Vec<ProfileSummary>),
+    ProfileLoaded(ProfileData),
+    Done(String),
+    Error(String),
+    /// Live progress of a modified-profile scan (0–100).
+    ScanProgress(u32),
+    ScanFinished(Box<ScanOutput>),
+    /// Live progress of an export over all profiles; `current` counts up to
+    /// `total` (1-based), reported like the scan progress above so the UI can
+    /// show that a long export is moving.
+    ExportProgress {
+        current: usize,
+        total: usize,
+    },
+    DescribedMeta(Vec<(u32, DriverMetaEntry)>),
+    GamesMatched {
+        request: GameRequest,
+        profiles: Result<ExecutableProfiles, String>,
+    },
+}
+
+pub struct DriverClient {
+    tx: Sender<DriverCommand>,
+    rx: Receiver<DriverEvent>,
+}
+
+impl DriverClient {
+    pub fn spawn(ctx: egui::Context, use_mock: bool) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<DriverCommand>();
+        let (event_tx, event_rx) = mpsc::channel::<DriverEvent>();
+        // A failed spawn is practically unreachable (thread creation only
+        // fails under resource exhaustion), but the UI must not wait forever
+        // for a Ready that can never arrive: report through the regular error
+        // path so the driver-failed/empty state shows instead of an endless
+        // splash. (That state's retry cannot revive a dead worker, but it
+        // still beats a panic in the UI process.)
+        let spawned = {
+            let worker_event_tx = event_tx.clone();
+            thread::Builder::new()
+                .name("npi-nvapi".into())
+                .spawn(move || worker(cmd_rx, worker_event_tx, ctx, use_mock))
+        };
+        if spawned.is_err() {
+            let _ = event_tx.send(DriverEvent::Error(
+                "failed to create the NVAPI worker thread".into(),
+            ));
+        }
+        Self {
+            tx: cmd_tx,
+            rx: event_rx,
+        }
+    }
+
+    pub fn send(&self, command: DriverCommand) {
+        let _ = self.tx.send(command);
+    }
+
+    pub fn try_recv(&self) -> Option<DriverEvent> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for DriverClient {
+    fn drop(&mut self) {
+        let _ = self.tx.send(DriverCommand::Shutdown);
+    }
+}
+
+fn worker(
+    commands: Receiver<DriverCommand>,
+    events: Sender<DriverEvent>,
+    ctx: egui::Context,
+    use_mock: bool,
+) {
+    let send_event = |event| emit(&events, &ctx, event);
+
+    // A failed init must not kill the worker: the empty state offers "Retry
+    // connection", which arrives here as `RefreshProfiles` and reopens the
+    // backend (upstream shows a message box; we keep the spinner instead).
+    let mut backend: Option<Box<dyn Backend + Send>> = match open_backend(use_mock) {
+        Ok(backend) => Some(backend),
+        Err(error) => {
+            emit(&events, &ctx, DriverEvent::Error(error.to_string()));
+            None
+        }
+    };
+
+    if let Some(backend) = backend.as_deref_mut() {
+        match async_ready_state(backend) {
+            Ok(event) => send_event(event),
+            Err(error) => send_event(DriverEvent::Error(error)),
+        }
+    }
+
+    let mut last_resolve_ids: Vec<u32> = Vec::new();
+    while let Ok(command) = commands.recv() {
+        if matches!(command, DriverCommand::Shutdown) {
+            break;
+        }
+        if backend.is_none() {
+            // Only a reconnect attempt can revive the worker; anything else
+            // just restates the failure so the UI never stalls silently.
+            if matches!(command, DriverCommand::RefreshProfiles) {
+                match open_backend(use_mock) {
+                    Ok(reopened) => {
+                        backend = Some(reopened);
+                        match async_ready_state(backend.as_deref_mut().expect("just stored")) {
+                            Ok(event) => send_event(event),
+                            Err(error) => {
+                                backend = None;
+                                send_event(DriverEvent::Error(error));
+                            }
+                        }
+                    }
+                    Err(error) => send_event(DriverEvent::Error(error.to_string())),
+                }
+            } else {
+                send_event(DriverEvent::Error("NVIDIA driver is unavailable.".into()));
+            }
+            continue;
+        }
+        let backend = backend.as_deref_mut().expect("checked above");
+        // A panic in one command must not take down the worker (and with it
+        // the UI's only line to the driver): contain it, surface it as a
+        // regular error event, and keep serving the next command.
+        let result: std::result::Result<Option<DriverEvent>, String> =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match command {
+                DriverCommand::RefreshProfiles => backend
+                    .profiles()
+                    .map(|profiles| Some(DriverEvent::Profiles(profiles)))
+                    .map_err(|e| e.to_string()),
+                DriverCommand::LoadProfile { name, resolve_ids } => {
+                    // Remembered so the reload after a mutation resolves the same ids.
+                    last_resolve_ids = resolve_ids;
+                    backend
+                        .profile(&name, &last_resolve_ids)
+                        .map(|profile| Some(DriverEvent::ProfileLoaded(profile)))
+                        .map_err(|e| e.to_string())
+                }
+                DriverCommand::ApplyEdits { profile, edits } => {
+                    let mutation =
+                        |backend: &mut dyn Backend| backend.apply_edits(&profile, &edits);
+                    mutate_then_reload(
+                        backend,
+                        &profile,
+                        &last_resolve_ids,
+                        mutation,
+                        format!("Applied {} change(s)", edits.len()),
+                    )
+                }
+                DriverCommand::CreateProfile(name) => {
+                    let name_for_reload = name.clone();
+                    backend
+                        .create_profile(&name)
+                        .and_then(|_| backend.profile(&name_for_reload, &last_resolve_ids))
+                        .map(|profile| Some(DriverEvent::ProfileLoaded(profile)))
+                        .map_err(|e| e.to_string())
+                }
+                DriverCommand::DeleteProfile(name) => backend
+                    .delete_profile(&name)
+                    .and_then(|_| backend.profiles())
+                    .map(|profiles| Some(DriverEvent::Profiles(profiles)))
+                    .map_err(|e| e.to_string()),
+                DriverCommand::RestoreProfile(profile) => {
+                    let mutation = |backend: &mut dyn Backend| backend.restore_profile(&profile);
+                    mutate_then_reload(
+                        backend,
+                        &profile,
+                        &last_resolve_ids,
+                        mutation,
+                        "Profile defaults restored".into(),
+                    )
+                }
+                DriverCommand::RestoreAll => backend
+                    .restore_all()
+                    .map(|_| {
+                        Some(DriverEvent::Done(
+                            "All driver profiles restored to defaults".into(),
+                        ))
+                    })
+                    .map_err(|e| e.to_string()),
+                DriverCommand::AddApplication {
+                    profile,
+                    executable,
+                    find_file,
+                } => {
+                    let mutation = |backend: &mut dyn Backend| {
+                        backend.add_application(&profile, &executable, find_file.as_deref())
+                    };
+                    mutate_then_reload(
+                        backend,
+                        &profile,
+                        &last_resolve_ids,
+                        mutation,
+                        format!("Added {executable}"),
+                    )
+                }
+                DriverCommand::DeleteApplication {
+                    profile,
+                    executable,
+                } => {
+                    let mutation = |backend: &mut dyn Backend| {
+                        backend.delete_application(&profile, &executable)
+                    };
+                    mutate_then_reload(
+                        backend,
+                        &profile,
+                        &last_resolve_ids,
+                        mutation,
+                        format!("Removed {executable}"),
+                    )
+                }
+                DriverCommand::ImportNip { paths, mode } => (|| {
+                    let profiles = NipProfiles::merge_files(&paths)?;
+                    backend
+                        .import_nip(&profiles, mode)
+                        .map_err(|e| e.to_string())?;
+                    Ok(Some(DriverEvent::Done(format!(
+                        "Imported {} profile(s)",
+                        profiles.profiles.len()
+                    ))))
+                })(),
+                DriverCommand::ExportNip {
+                    profiles,
+                    path,
+                    include_predefined,
+                } => export_profiles(backend, profiles, path, include_predefined),
+                DriverCommand::ExportCustomized { path } => {
+                    let progress = |current: usize, total: usize| {
+                        send_event(DriverEvent::ExportProgress { current, total });
+                    };
+                    export_customized(backend, path, &mut { progress })
+                }
+                DriverCommand::ExportNvidiaText(path) => backend
+                    .save_text(&path)
+                    .map(|_| {
+                        Some(DriverEvent::Done(format!(
+                            "Exported NVIDIA text to {}",
+                            path.display()
+                        )))
+                    })
+                    .map_err(|e| e.to_string()),
+                DriverCommand::ImportNvidiaText(path) => backend
+                    .load_text(&path)
+                    .map(|_| {
+                        Some(DriverEvent::Done(format!(
+                            "Imported NVIDIA text from {}",
+                            path.display()
+                        )))
+                    })
+                    .map_err(|e| e.to_string()),
+                DriverCommand::Scan { just_modified } => {
+                    let progress = |percent: u32| {
+                        send_event(DriverEvent::ScanProgress(percent));
+                    };
+                    match backend.scan_profiles(just_modified, &mut { progress }) {
+                        Ok(output) => Ok(Some(DriverEvent::ScanFinished(Box::new(output)))),
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
+                DriverCommand::Describe(ids) => Ok(Some(DriverEvent::DescribedMeta(
+                    backend.describe_settings(&ids),
+                ))),
+                DriverCommand::MatchGames {
+                    request,
+                    executables,
+                } => {
+                    // Reported in its own event: a failure here must not look like a
+                    // failed profile operation.
+                    let profiles = backend
+                        .find_profiles_by_path(&executables)
+                        .map_err(|e| e.to_string());
+                    Ok(Some(DriverEvent::GamesMatched { request, profiles }))
+                }
+                DriverCommand::Shutdown => unreachable!(),
+            }))
+            .unwrap_or_else(|panic| {
+                // Keep the panic detail when one exists; the message still
+                // leads with the recovered-error shape the UI expects.
+                let detail = panic.downcast_ref::<String>().cloned().or_else(|| {
+                    panic
+                        .downcast_ref::<&str>()
+                        .map(|message| (*message).to_owned())
+                });
+                Err(match detail {
+                    Some(detail) => format!("internal driver error (recovered): {detail}"),
+                    None => "internal driver error (recovered)".into(),
+                })
+            });
+
+        match result {
+            Ok(Some(event)) => send_event(event),
+            Ok(None) => {}
+            Err(error) => send_event(DriverEvent::Error(error)),
+        }
+    }
+}
+
+/// Creates the backing store for a session (mock or real NVAPI).
+pub fn open_backend(use_mock: bool) -> std::result::Result<Box<dyn Backend + Send>, NvApiError> {
+    if use_mock {
+        return Ok(Box::new(crate::mock::MockNvApi::new_mock()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::nvapi::NvApi::new().map(|api| Box::new(api) as Box<dyn Backend + Send>)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = use_mock;
+        Err(NvApiError::UnsupportedPlatform)
+    }
+}
+
+fn async_ready_state(backend: &mut dyn Backend) -> std::result::Result<DriverEvent, String> {
+    let (driver_version, branch) = backend.driver_version().map_err(|e| e.to_string())?;
+    // The global profile list holds one small record per profile, so this is
+    // fast — the per-setting detail only loads on demand later.
+    let profiles = backend.profiles().map_err(|e| e.to_string())?;
+    // Best-effort extras: the profile count and the exposed-setting-id list are
+    // hints, not requirements — failures there must not fail startup.
+    let expected_count = backend.total_profile_count().unwrap_or(profiles.len());
+    let setting_ids = backend.available_setting_ids().unwrap_or_default();
+    let warning = (profiles.len() < expected_count).then(|| {
+        format!(
+            "Driver reported {} profiles but only {} could be listed.",
+            expected_count,
+            profiles.len()
+        )
+    });
+    Ok(DriverEvent::Ready {
+        driver_version,
+        branch,
+        profiles,
+        total_profiles: expected_count,
+        setting_ids,
+        warning,
+    })
+}
+
+fn mutate_then_reload(
+    backend: &mut dyn Backend,
+    profile: &str,
+    resolve_ids: &[u32],
+    mutation: impl FnOnce(&mut dyn Backend) -> NvResult<()>,
+    done: String,
+) -> std::result::Result<Option<DriverEvent>, String> {
+    mutation(backend).map_err(|e| e.to_string())?;
+    match backend.profile(profile, resolve_ids) {
+        Ok(profile) => Ok(Some(DriverEvent::ProfileLoaded(profile))),
+        // The mutation itself succeeded; hiding a failed re-read used to make
+        // the change look like a no-op because the shown values stayed old.
+        Err(error) => Ok(Some(DriverEvent::Done(format!(
+            "{done} (warning: could not re-read profile: {error})"
+        )))),
+    }
+}
+
+fn export_profiles(
+    backend: &mut dyn Backend,
+    names: Vec<String>,
+    path: PathBuf,
+    include_predefined: bool,
+) -> std::result::Result<Option<DriverEvent>, String> {
+    let mut output = NipProfiles::default();
+    for name in names {
+        let profile = backend.profile(&name, &[]).map_err(|e| e.to_string())?;
+        output
+            .profiles
+            .push(profile_to_nip(&profile, include_predefined));
+    }
+    output.write_utf16(&path)?;
+    Ok(Some(DriverEvent::Done(format!(
+        "Exported {} profile(s) to {}",
+        output.profiles.len(),
+        path.display()
+    ))))
+}
+
+fn export_customized(
+    backend: &mut dyn Backend,
+    path: PathBuf,
+    progress: &mut dyn FnMut(usize, usize),
+) -> std::result::Result<Option<DriverEvent>, String> {
+    // Prefer the scanner's modified-profile cache semantics over enumerating
+    // every profile: fall back to full enumeration when no scan has run yet.
+    let summaries = backend.all_profiles().map_err(|e| e.to_string())?;
+    let total = summaries.len();
+    let mut output = NipProfiles::default();
+    for (index, summary) in summaries.iter().enumerate() {
+        // The export runs serially over every profile and the UI queues behind
+        // it; regular progress events keep the status line moving.
+        progress(index + 1, total);
+        let profile = backend
+            .profile(&summary.name, &[])
+            .map_err(|e| e.to_string())?;
+        let customized = !summary.predefined
+            || profile
+                .settings
+                .values()
+                .any(|setting| setting.customized());
+        if customized {
+            output.profiles.push(profile_to_nip(&profile, false));
+        }
+    }
+    output.write_utf16(&path)?;
+    Ok(Some(DriverEvent::Done(format!(
+        "Exported {} customized profile(s) to {}",
+        output.profiles.len(),
+        path.display()
+    ))))
+}
+
+fn emit(events: &Sender<DriverEvent>, ctx: &egui::Context, event: DriverEvent) {
+    if events.send(event).is_ok() {
+        ctx.request_repaint();
+    }
+}

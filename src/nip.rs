@@ -1,0 +1,439 @@
+use std::{collections::HashMap, fs, io::Write, path::Path};
+
+use quick_xml::{de::from_str, se::to_string};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{ProfileData, SettingType, SettingValue};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename = "ArrayOfProfile")]
+pub struct NipProfiles {
+    #[serde(rename = "Profile", default)]
+    pub profiles: Vec<NipProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NipProfile {
+    #[serde(rename = "ProfileName", default)]
+    pub profile_name: String,
+    #[serde(rename = "Executeables", default)]
+    pub executables: NipExecutables,
+    #[serde(rename = "Settings", default)]
+    pub settings: NipSettings,
+    #[serde(
+        rename = "ExecutableFindFiles",
+        default,
+        skip_serializing_if = "NipFindFiles::is_empty"
+    )]
+    pub executable_find_files: NipFindFiles,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NipExecutables {
+    #[serde(rename = "string", default)]
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NipSettings {
+    #[serde(rename = "ProfileSetting", default)]
+    pub items: Vec<NipSetting>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NipFindFiles {
+    #[serde(rename = "ExecutableFindFile", default)]
+    pub items: Vec<NipFindFile>,
+}
+
+impl NipFindFiles {
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NipFindFile {
+    #[serde(rename = "@Executable", default)]
+    pub executable: String,
+    #[serde(rename = "@FindFile", default)]
+    pub find_file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NipSetting {
+    #[serde(rename = "SettingNameInfo", default)]
+    pub setting_name_info: String,
+    #[serde(rename = "SettingID", default)]
+    pub setting_id: u32,
+    #[serde(rename = "SettingValue", default)]
+    pub setting_value: String,
+    #[serde(rename = "ValueType", default)]
+    pub value_type: NipValueType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NipImportMode {
+    #[default]
+    Replace,
+    Merge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NipValueType {
+    #[default]
+    Dword,
+    AnsiString,
+    String,
+    /// Some third-party tools write this spelling for UTF-16 strings; accepted like upstream.
+    #[serde(alias = "WideString")]
+    WideString,
+    Binary,
+    Qword,
+}
+
+impl From<SettingType> for NipValueType {
+    fn from(value: SettingType) -> Self {
+        match value {
+            SettingType::Dword => Self::Dword,
+            SettingType::Binary => Self::Binary,
+            SettingType::AnsiString => Self::AnsiString,
+            SettingType::WideString => Self::String,
+            SettingType::Qword => Self::Qword,
+        }
+    }
+}
+
+impl From<NipValueType> for SettingType {
+    fn from(value: NipValueType) -> Self {
+        match value {
+            NipValueType::Dword => Self::Dword,
+            NipValueType::Binary => Self::Binary,
+            NipValueType::AnsiString => Self::AnsiString,
+            NipValueType::String | NipValueType::WideString => Self::WideString,
+            NipValueType::Qword => Self::Qword,
+        }
+    }
+}
+
+impl NipProfiles {
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = normalize_xml_to_utf8(&raw)?;
+        from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn write_utf16(&self, path: &Path) -> Result<(), String> {
+        let body = to_string(self).map_err(|e| e.to_string())?;
+        let xml = format!("<?xml version=\"1.0\" encoding=\"utf-16\"?>\r\n{body}");
+        let mut bytes = Vec::with_capacity(xml.len() * 2 + 2);
+        bytes.extend_from_slice(&[0xFF, 0xFE]);
+        for word in xml.encode_utf16() {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        write_atomic(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn merge_files(paths: &[std::path::PathBuf]) -> Result<Self, String> {
+        let mut output = Vec::<NipProfile>::new();
+        let mut profile_index = HashMap::<String, usize>::new();
+        for path in paths {
+            let parsed = Self::read(path)?;
+            for profile in parsed.profiles {
+                let key = profile.profile_name.to_lowercase();
+                if let Some(index) = profile_index.get(&key).copied() {
+                    merge_profile(&mut output[index], profile);
+                } else {
+                    profile_index.insert(key, output.len());
+                    output.push(profile);
+                }
+            }
+        }
+        Ok(Self { profiles: output })
+    }
+}
+
+pub fn profile_to_nip(profile: &ProfileData, include_predefined: bool) -> NipProfile {
+    let executables = profile
+        .applications
+        .iter()
+        .map(|app| app.name.clone())
+        .collect();
+    let executable_find_files = profile
+        .applications
+        .iter()
+        .filter(|app| !app.name.is_empty() && !app.file_in_folder.is_empty())
+        .map(|app| NipFindFile {
+            executable: app.name.clone(),
+            find_file: app.file_in_folder.clone(),
+        })
+        .collect();
+    let mut settings = profile
+        .settings
+        .values()
+        .filter(|setting| {
+            matches!(
+                setting.location,
+                crate::model::SettingLocation::CurrentProfile
+            ) && (include_predefined || !setting.current_is_predefined)
+        })
+        .map(|setting| {
+            let value = setting.effective_value();
+            NipSetting {
+                setting_name_info: setting.driver_name.clone(),
+                setting_id: setting.id,
+                setting_value: value.export_string(),
+                value_type: setting.setting_type.into(),
+            }
+        })
+        .collect::<Vec<_>>();
+    settings.sort_by_key(|setting| setting.setting_id);
+
+    NipProfile {
+        profile_name: profile.summary.name.clone(),
+        executables: NipExecutables { items: executables },
+        settings: NipSettings { items: settings },
+        executable_find_files: NipFindFiles {
+            items: executable_find_files,
+        },
+    }
+}
+
+pub fn nip_setting_value(setting: &NipSetting) -> Result<SettingValue, String> {
+    SettingValue::from_export(setting.value_type.into(), &setting.setting_value)
+}
+
+pub fn find_file_for<'a>(profile: &'a NipProfile, app: &str) -> Option<&'a str> {
+    profile
+        .executable_find_files
+        .items
+        .iter()
+        .find(|entry| entry.executable.eq_ignore_ascii_case(app))
+        .map(|entry| entry.find_file.as_str())
+        .filter(|value| !value.is_empty())
+}
+
+fn merge_profile(target: &mut NipProfile, source: NipProfile) {
+    let mut exe_index = target
+        .executables
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.to_lowercase(), index))
+        .collect::<HashMap<_, _>>();
+    for executable in source.executables.items {
+        let key = executable.to_lowercase();
+        if let Some(index) = exe_index.get(&key).copied() {
+            target.executables.items[index] = executable;
+        } else {
+            exe_index.insert(key, target.executables.items.len());
+            target.executables.items.push(executable);
+        }
+    }
+
+    let mut find_index = target
+        .executable_find_files
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| (item.executable.to_lowercase(), index))
+        .collect::<HashMap<_, _>>();
+    for item in source.executable_find_files.items {
+        let key = item.executable.to_lowercase();
+        if let Some(index) = find_index.get(&key).copied() {
+            target.executable_find_files.items[index] = item;
+        } else {
+            find_index.insert(key, target.executable_find_files.items.len());
+            target.executable_find_files.items.push(item);
+        }
+    }
+
+    let mut setting_index = target
+        .settings
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, setting)| (setting.setting_id, index))
+        .collect::<HashMap<_, _>>();
+    for setting in source.settings.items {
+        if let Some(index) = setting_index.get(&setting.setting_id).copied() {
+            target.settings.items[index] = setting;
+        } else {
+            setting_index.insert(setting.setting_id, target.settings.items.len());
+            target.settings.items.push(setting);
+        }
+    }
+}
+
+/// Drops a leading U+FEFF: Windows editors commonly save "UTF-8 with BOM" and
+/// upstream's XmlDocument accepts it, but quick-xml (built without the encoding
+/// feature) treats the character as content and fails deserialization.
+fn strip_utf8_bom(text: String) -> String {
+    if let Some(rest) = text.strip_prefix('\u{FEFF}') {
+        return rest.to_owned();
+    }
+    text
+}
+
+/// Writes `bytes` so a crash mid-write can never leave a truncated target
+/// behind: the payload first goes to a sibling `.tmp` file (same file stem,
+/// e.g. `<name>.nip.tmp`), is flushed to disk, and is then renamed over the
+/// target (atomic on NTFS). Same pattern as the settings.xml writer.
+fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut name = target
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new(""))
+        .to_os_string();
+    name.push(std::ffi::OsStr::new(".tmp"));
+    let temp = target.with_file_name(name);
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        // Never leave a stale half-written temp file behind.
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn normalize_xml_to_utf8(raw: &[u8]) -> Result<String, String> {
+    let text = if raw.starts_with(&[0xFF, 0xFE]) {
+        let words = raw[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        String::from_utf16(&words).map_err(|e| e.to_string())?
+    } else if raw.starts_with(&[0xFE, 0xFF]) {
+        let words = raw[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        String::from_utf16(&words).map_err(|e| e.to_string())?
+    } else {
+        String::from_utf8(raw.to_vec()).map_err(|e| e.to_string())?
+    };
+    if let Some(end) = text.find("?>")
+        && text[..end].contains("<?xml")
+    {
+        return Ok(text[end + 2..]
+            .trim_start_matches(['\r', '\n', ' '])
+            .to_owned());
+    }
+    Ok(strip_utf8_bom(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_typical_nip() {
+        let xml = r#"<ArrayOfProfile><Profile><ProfileName>Example</ProfileName><Executeables><string>game.exe</string></Executeables><Settings><ProfileSetting><SettingNameInfo></SettingNameInfo><SettingID>5390931</SettingID><SettingValue>4</SettingValue><ValueType>Dword</ValueType></ProfileSetting></Settings></Profile></ArrayOfProfile>"#;
+        let profiles: NipProfiles = from_str(xml).unwrap();
+        assert_eq!(profiles.profiles[0].profile_name, "Example");
+        assert_eq!(profiles.profiles[0].settings.items[0].setting_id, 5_390_931);
+    }
+
+    #[test]
+    fn accepts_wide_string_value_type_alias() {
+        let xml = r#"<ArrayOfProfile><Profile><ProfileName>Example</ProfileName><Settings><ProfileSetting><SettingNameInfo>Name</SettingNameInfo><SettingID>283672577</SettingID><SettingValue>C:\nvngx.dll</SettingValue><ValueType>WideString</ValueType></ProfileSetting></Settings></Profile></ArrayOfProfile>"#;
+        let profiles: NipProfiles = from_str(xml).unwrap();
+        let setting = &profiles.profiles[0].settings.items[0];
+        assert_eq!(
+            SettingType::from(setting.value_type),
+            SettingType::WideString
+        );
+        assert!(matches!(
+            nip_setting_value(setting),
+            Ok(SettingValue::WideString(_))
+        ));
+    }
+
+    #[test]
+    fn round_trips_utf16_nip_document() {
+        let profiles = NipProfiles {
+            profiles: vec![NipProfile {
+                profile_name: "Round Trip".into(),
+                executables: NipExecutables {
+                    items: vec!["game.exe".into()],
+                },
+                settings: NipSettings {
+                    items: vec![NipSetting {
+                        setting_name_info: "rBAR - Feature".into(),
+                        setting_id: 0x10F1_DC81,
+                        setting_value: "1".into(),
+                        value_type: NipValueType::Dword,
+                    }],
+                },
+                executable_find_files: NipFindFiles { items: Vec::new() },
+            }],
+        };
+        let path = std::env::temp_dir().join(format!("npi-roundtrip-{}.nip", std::process::id()));
+        profiles.write_utf16(&path).unwrap();
+        let parsed = NipProfiles::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(parsed.profiles.len(), 1);
+        assert_eq!(parsed.profiles[0].profile_name, "Round Trip");
+        assert_eq!(parsed.profiles[0].settings.items[0].setting_id, 0x10F1_DC81);
+        assert_eq!(parsed.profiles[0].executables.items, vec!["game.exe"]);
+    }
+
+    #[test]
+    fn parses_utf8_bom_nip_files() {
+        let xml = "\u{FEFF}<ArrayOfProfile><Profile><ProfileName>Bommed</ProfileName></Profile></ArrayOfProfile>";
+        let path = std::env::temp_dir().join(format!("npi-bom-{}.nip", std::process::id()));
+        fs::write(&path, xml.as_bytes()).expect("write BOM-prefixed file");
+        let parsed = NipProfiles::read(&path);
+        let _ = fs::remove_file(&path);
+        let parsed = parsed.expect("UTF-8 BOM must be tolerated");
+        assert_eq!(parsed.profiles[0].profile_name, "Bommed");
+    }
+
+    #[test]
+    fn nip_write_replaces_existing_file_without_temp_leftovers() {
+        let dir = std::env::temp_dir().join(format!("npi-nip-replace-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("target.nip");
+        fs::write(&path, b"stale bytes").expect("seed stale file");
+
+        let profiles = NipProfiles {
+            profiles: vec![NipProfile {
+                profile_name: "Replaced".into(),
+                ..NipProfile::default()
+            }],
+        };
+        profiles
+            .write_utf16(&path)
+            .expect("overwrite existing target");
+        assert!(!dir.join("target.nip.tmp").exists(), "no temp leftovers");
+        let parsed = NipProfiles::read(&path).expect("read back");
+        assert_eq!(parsed.profiles[0].profile_name, "Replaced");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_nip_write_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("npi-nip-fail-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        // The target itself is a directory, so the final rename can never succeed.
+        let target = dir.join("blocked.nip");
+        fs::create_dir_all(&target).expect("blocked target");
+
+        let profiles = NipProfiles::default();
+        assert!(profiles.write_utf16(&target).is_err());
+        assert!(
+            !dir.join("blocked.nip.tmp").exists(),
+            "temp file must be cleaned up"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

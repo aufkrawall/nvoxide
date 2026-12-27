@@ -52,6 +52,7 @@ pub enum Step {
     Shortcuts,
     RemoveFiles,
     Permission,
+    Launch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +87,7 @@ impl Failure {
             Shortcuts,
             RemoveFiles,
             Permission,
+            Launch,
         ]
         .into_iter()
         .find(|step| *step as u32 == code >> 16)?;
@@ -111,6 +113,7 @@ impl std::fmt::Display for Failure {
             Step::Shortcuts => "The shortcuts could not be changed.",
             Step::RemoveFiles => "The program files could not be removed.",
             Step::Permission => "Windows did not start the setup with administrator rights.",
+            Step::Launch => "nvoxide is installed, but it could not be started.",
         })?;
         if self.code != 0 {
             let reason = io::Error::from_raw_os_error(self.code.into());
@@ -323,12 +326,11 @@ pub fn install(setup: &mut SetupFile, places: &Places, options: Options) -> Resu
     }
     result?;
     if options.launch {
-        // Everything is installed. The user can still start it from the Start menu.
         let mut program = std::process::Command::new(places.program());
         if places.mock {
             program.arg("-mock");
         }
-        let _ = program.spawn();
+        program.spawn().during(Step::Launch)?;
     }
     Ok(())
 }

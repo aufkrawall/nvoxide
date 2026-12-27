@@ -104,6 +104,11 @@ impl SetupWindow {
 
         if let Page::Working(receiver) = &self.page {
             if let Ok((places, task, result)) = receiver.try_recv() {
+                // nvoxide has started in front of this window, which has nothing more to say.
+                let started = matches!(&task, Task::Install(_, options) if options.launch);
+                if started && result.is_ok() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 self.work = Some((places, task));
                 self.page = Page::Done(result);
             } else if ctx.input(|input| input.viewport().close_requested()) {
@@ -373,6 +378,38 @@ mod tests {
         wait(&ctx, &mut window);
         assert!(matches!(window.page, Page::Done(Ok(()))));
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn the_window_closes_itself_only_after_starting_nvoxide() {
+        let sandbox = Sandbox::new("close");
+        let failure = Failure {
+            step: Step::Launch,
+            code: 2,
+        };
+        for (launch, result, closes) in [
+            (true, Ok(()), true),
+            (false, Ok(()), false),
+            (true, Err(failure), false),
+        ] {
+            let options = Options {
+                start_menu: true,
+                desktop: false,
+                launch,
+            };
+            let task = Task::Install(sandbox.setup(b"program"), options);
+            let (sender, receiver) = mpsc::channel();
+            let mut window = SetupWindow::new(sandbox.places.clone(), Task::Uninstall);
+            window.page = Page::Working(receiver);
+            sender.send((sandbox.places.clone(), task, result)).unwrap();
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                window.draw(ui);
+            });
+            output.textures_delta.clear();
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(commands.contains(&egui::ViewportCommand::Close), closes);
+        }
     }
 
     #[test]

@@ -305,7 +305,8 @@ pub(crate) fn apply_upstream_theme(ctx: egui::Context, theme: &str, density: Den
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, theme.border);
     visuals.widgets.inactive.bg_fill = theme.input_bg;
     visuals.widgets.inactive.weak_bg_fill = theme.input_bg;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, theme.text);
+    // The color of scroll bars; text has its own, see `override_text_color`.
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, theme.text_dim);
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme.border);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
     visuals.widgets.hovered.bg_fill = theme.input_bg_hover;
@@ -346,9 +347,10 @@ pub(crate) fn apply_upstream_theme(ctx: egui::Context, theme: &str, density: Den
     // Keeps the scrollbar clear of the window-edge resize zone, so dragging it
     // never starts a window resize.
     style.spacing.scroll.bar_outer_margin = 9.0;
-    style.spacing.scroll.bar_width = 10.0;
+    // Always visible and beside the content: entries do not react to the pointer on the bar.
+    style.spacing.scroll.floating = false;
+    style.spacing.scroll.bar_width = 12.0;
     style.spacing.scroll.handle_min_length = 32.0;
-    style.spacing.scroll.floating = true;
 
     style.text_styles = std::collections::BTreeMap::from([
         (
@@ -802,7 +804,7 @@ impl OriginalInspectorApp {
             icons::maximize(max_painter, max_glyph, theme.titlebar_text);
         }
 
-        let close_hovered = ui.rect_contains_pointer(window_button_hit_rect(ui, close_rect));
+        let close_hovered = hovers(ui, window_button_hit_rect(ui, close_rect));
         if window_button_close(ui, close_rect, &theme).clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1120,7 +1122,7 @@ impl OriginalInspectorApp {
                             // Hover only steals the keyboard selection when the
                             // mouse actually moved — a resting cursor must not
                             // overwrite arrow-key navigation every frame.
-                            if ui.rect_contains_pointer(row_resp.rect) {
+                            if hovers(ui, row_resp.rect) {
                                 let pointer = ui.input(|input| input.pointer.hover_pos());
                                 if pointer != self.inner.profile_picker_pointer {
                                     self.inner.profile_picker_pointer = pointer;
@@ -1768,7 +1770,7 @@ impl OriginalInspectorApp {
             Vec2::new(add_w, chip_h),
         );
         let add_resp = ui.interact(add_rect, Id::unique("add-application-chip"), Sense::click());
-        let hover = ui.rect_contains_pointer(add_rect);
+        let hover = hovers(ui, add_rect);
         ui.painter().rect_filled(
             add_rect,
             15.0,
@@ -1855,7 +1857,7 @@ impl OriginalInspectorApp {
                         Sense::hover(),
                     )
                     .on_hover_text(format!("{details}\n\nClick × to remove from profile"));
-                let hover = ui.rect_contains_pointer(chip_rect);
+                let hover = hovers(ui, chip_rect);
                 ui.painter().rect_filled(
                     chip_rect,
                     15.0,
@@ -1877,7 +1879,7 @@ impl OriginalInspectorApp {
                     font.clone(),
                     theme.text_strong,
                 );
-                let remove_hover = ui.rect_contains_pointer(remove_rect);
+                let remove_hover = hovers(ui, remove_rect);
                 if hover || remove_hover {
                     if remove_hover {
                         ui.painter().circle_filled(
@@ -1926,7 +1928,7 @@ impl OriginalInspectorApp {
                 ),
                 Vec2::new(toggle_w, chip_h),
             );
-            let hover = ui.rect_contains_pointer(toggle_rect);
+            let hover = hovers(ui, toggle_rect);
             ui.painter().rect_filled(
                 toggle_rect,
                 15.0,
@@ -2088,7 +2090,7 @@ impl OriginalInspectorApp {
             let clear_resp = ui
                 .interact(clear_rect, Id::unique("clear-search"), Sense::click())
                 .on_hover_text("Clear search (Esc)");
-            if ui.rect_contains_pointer(clear_rect) {
+            if hovers(ui, clear_rect) {
                 painter.circle_filled(clear_rect.center(), 9.0, theme.input_bg_hover);
                 icons::close_x(painter, shrink_rect(clear_rect, 6.0), theme.text_strong);
             } else {
@@ -2125,7 +2127,7 @@ impl OriginalInspectorApp {
     fn source_filter_button(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = self.theme();
         let open_before = self.inner.filter_menu_open;
-        let hovered = ui.rect_contains_pointer(rect);
+        let hovered = hovers(ui, rect);
         ui.painter().rect_filled(
             rect,
             8.0,
@@ -2339,7 +2341,7 @@ impl OriginalInspectorApp {
     fn modified_only_toggle(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = self.theme();
         let active = self.inner.settings.modified_only;
-        let hovered = ui.rect_contains_pointer(rect);
+        let hovered = hovers(ui, rect);
         ui.painter().rect_filled(
             rect,
             8.0,
@@ -2376,7 +2378,7 @@ impl OriginalInspectorApp {
         let current = self.inner.group_filter.clone();
         let bg = if self.inner.group_filter_open {
             theme.input_bg_open
-        } else if ui.rect_contains_pointer(rect) {
+        } else if hovers(ui, rect) {
             theme.input_bg_hover
         } else {
             theme.input_bg
@@ -2564,6 +2566,11 @@ impl OriginalInspectorApp {
 
     fn settings_area(&mut self, ui: &mut Ui, has_description: bool) {
         let theme = self.theme();
+        // Maximized, there is no resize strip to stay clear of, and the bar can be
+        // grabbed at the very edge of the screen.
+        if is_maximized(ui.ctx()) {
+            ui.spacing_mut().scroll.bar_outer_margin = 0.0;
+        }
         if self.inner.profile.is_none() {
             // A failed driver init (no NVIDIA GPU, `nvapi64.dll` missing, or a
             // refused load) used to spin here forever with only dim footer
@@ -2609,7 +2616,7 @@ impl OriginalInspectorApp {
         }
 
         if let Some(fraction) = self.inner.settings.name_column_frac.take() {
-            let width = ui.available_width();
+            let width = list_width(ui);
             self.set_column_width(true, width * fraction, width);
             self.inner.dirty_settings = true;
         }
@@ -2617,8 +2624,8 @@ impl OriginalInspectorApp {
         // Debug/automation hook: auto-fit columns once on the first list frame.
         if self.inner.debug_autofit_pending {
             self.inner.debug_autofit_pending = false;
-            self.auto_fit_column(ui, true, ui.available_width());
-            self.auto_fit_column(ui, false, ui.available_width());
+            self.auto_fit_column(ui, true, list_width(ui));
+            self.auto_fit_column(ui, false, list_width(ui));
         }
 
         // Compute visible ids once per frame (memoized inside the model).
@@ -2696,13 +2703,12 @@ impl OriginalInspectorApp {
             None
         };
 
-        // Maximized, there is no resize strip to stay clear of, and the bar can be
-        // grabbed at the very edge of the screen.
-        if is_maximized(ui.ctx()) {
-            ui.spacing_mut().scroll.bar_outer_margin = 0.0;
-        }
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("upstream-settings-scroll")
+            // Also without anything to scroll, so the columns keep their places.
+            .scroll_bar_visibility(
+                egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
+            )
             .auto_shrink([false, false])
             .max_height(list_height);
         if let Some(offset) = scroll_offset {
@@ -2775,7 +2781,7 @@ impl OriginalInspectorApp {
         let (outer, resp) =
             ui.allocate_exact_size(Vec2::new(width, density.header_height()), Sense::click());
         let rect = outer.shrink2(Vec2::new(0.0, 2.0));
-        if ui.rect_contains_pointer(outer) {
+        if hovers(ui, outer) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let is_favorites = group.contains("Favorites");
@@ -2830,13 +2836,14 @@ impl OriginalInspectorApp {
     fn column_header(&mut self, ui: &mut Ui, height: f32) {
         let theme = self.theme();
         let width = ui.available_width();
+        let rows_width = list_width(ui);
         let (outer, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         let rect = outer.shrink2(Vec2::new(0.0, 2.0));
         let cy = rect.center().y;
 
         // Same origin the rows measure from: their rects span the scrolled
         // content width, so anchor the header geometry at the header's left.
-        let layout = self.current_column_layout(rect.left(), width);
+        let layout = self.current_column_layout(rect.left(), rows_width);
         let paint_width = layout.width;
         let name_boundary = layout.name_boundary;
         let hex_boundary = layout.hex_boundary;
@@ -3008,7 +3015,7 @@ impl OriginalInspectorApp {
         let (outer, resp) =
             ui.allocate_exact_size(Vec2::new(total_width, density.row_height()), Sense::click());
         let rect = outer.shrink2(Vec2::new(0.0, 2.0));
-        let hovered = ui.rect_contains_pointer(rect);
+        let hovered = hovers(ui, rect);
         if selected {
             ui.painter().rect_filled(rect, 6.0, theme.panel_bg);
         } else if hovered {
@@ -3052,7 +3059,7 @@ impl OriginalInspectorApp {
         // Favorite star.
         let star_rect = Rect::from_center_size(Pos2::new(x + 10.0, cy), Vec2::splat(20.0));
         let star_resp = ui.interact(star_rect, Id::unique(("fav-star", id)), Sense::click());
-        let star_hovered = ui.rect_contains_pointer(star_rect);
+        let star_hovered = hovers(ui, star_rect);
         if star_hovered && !favorite {
             ui.painter()
                 .circle_filled(star_rect.center(), 10.0, theme.row_hover);
@@ -3211,13 +3218,6 @@ impl OriginalInspectorApp {
                 "Nothing to reset"
             });
         } else {
-            // One click selects the row and opens its list.
-            let in_value = resp
-                .interact_pointer_pos()
-                .is_some_and(|pos| value_rect.x_range().contains(pos.x));
-            if resp.clicked() && in_value && !candidates.is_empty() && !unsupported {
-                self.inner.value_menu = Some(ValueMenu::new(id));
-            }
             let value_text = value_display_text(
                 &candidates,
                 display_value.as_ref(),
@@ -3332,7 +3332,8 @@ impl OriginalInspectorApp {
             // Upstream renders this cell as an *editable* combo box
             // (`SearchableComboBox IsEditable="True"`), so a raw value such as
             // `0x00000001` can always be typed even when predefined names exist.
-            // The text part is a real text field; a click anywhere also opens the list.
+            // The text part is a real text field; a click anywhere also opens the list. The
+            // first click on a row only selects it, because the field is not there before.
             let fallback_text = current
                 .as_ref()
                 .map(SettingValue::compact)
@@ -3350,7 +3351,7 @@ impl OriginalInspectorApp {
 
             let edit_id = Id::unique(("value-edit", id));
             let focused = ui.ctx().memory(|memory| memory.has_focus(edit_id));
-            let hovered = ui.rect_contains_pointer(rect);
+            let hovered = hovers(ui, rect);
             let bg = if focused {
                 theme.input_bg_open
             } else if hovered {
@@ -3422,7 +3423,7 @@ impl OriginalInspectorApp {
             icons::chevron_down(
                 &ui.painter_at(chev_rect),
                 Rect::from_center_size(chev_rect.center(), Vec2::splat(16.0)),
-                if ui.rect_contains_pointer(chev_rect) || menu.is_some() {
+                if hovers(ui, chev_rect) || menu.is_some() {
                     theme.text_strong
                 } else {
                     theme.text_dim
@@ -3434,16 +3435,11 @@ impl OriginalInspectorApp {
                     input.key_pressed(egui::Key::Enter),
                 )
             });
-            if chev_resp.clicked() && menu.is_some() {
-                menu = None;
-            } else if menu.is_none() {
+            if menu.is_none() {
                 let wanted = chev_resp.clicked() || resp.clicked() || (focused && arrow_down);
                 menu = wanted.then(|| ValueMenu::new(id));
-            } else if let Some(menu) = &mut menu
-                && menu.is_new
-            {
-                // Opened by a click on the row before it had this field: typing works at once.
-                resp.request_focus();
+            } else if chev_resp.clicked() && menu.as_ref().is_some_and(|menu| menu.pick.is_none()) {
+                menu = None;
             }
 
             if !valid {
@@ -3475,6 +3471,7 @@ impl OriginalInspectorApp {
             if let Some(value) = chosen {
                 self.inner.stage_value(id, value);
                 self.inner.edit_text.remove(&id);
+                ui.memory_mut(|memory| memory.surrender_focus(edit_id));
             } else {
                 // Explicit keys while the field owns the keyboard; clicking
                 // away only commits text that parses, so a half-typed value
@@ -4064,7 +4061,7 @@ fn about_updates_section(app: &mut InspectorApp, ui: &mut Ui, theme: &NpiTheme) 
 fn flyout_check(ui: &mut Ui, theme: &NpiTheme, label: &str, checked: bool) -> bool {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
-    let hovered = ui.rect_contains_pointer(rect);
+    let hovered = hovers(ui, rect);
     if hovered {
         ui.painter().rect_filled(rect, 4.0, theme.row_hover);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4148,8 +4145,13 @@ const MIN_NAME_TEXT: f32 = 150.0;
 const MIN_VALUE_TEXT: f32 = 200.0;
 const MIN_HEX_WIDTH: f32 = 110.0;
 
-/// Keeps hex values and the section arrows clear of the scroll bar at the list's right edge.
-const LIST_RIGHT_MARGIN: f32 = 24.0;
+/// Space between the hex values or section arrows and the right end of the rows.
+const LIST_RIGHT_MARGIN: f32 = 8.0;
+
+/// Width of the rows in the settings list, which has the scroll bar beside them.
+fn list_width(ui: &Ui) -> f32 {
+    ui.available_width() - ui.spacing().scroll.allocated_width()
+}
 
 /// Width reserved on every row between the value editor and the hex column for
 /// the undo affordance, so selection never shifts the value column.
@@ -4218,6 +4220,16 @@ impl ListEntry {
     }
 }
 
+/// Whether the pointer is over `rect` and could click it. While the pointer drags something
+/// that was pressed elsewhere, such as a scroll bar, nothing else lights up below it.
+fn hovers(ui: &Ui, rect: Rect) -> bool {
+    let pressed_elsewhere = ui.input(|input| {
+        let origin = input.pointer.press_origin();
+        origin.is_some_and(|origin| input.pointer.any_down() && !rect.contains(origin))
+    });
+    ui.rect_contains_pointer(rect) && !pressed_elsewhere && ui.ctx().dragged_id().is_none()
+}
+
 fn shrink_rect(rect: Rect, amount: f32) -> Rect {
     rect.shrink(amount)
 }
@@ -4279,6 +4291,8 @@ fn dropdown_on<R>(
     };
     let response = area.show(ui.ctx(), |ui| {
         frame.show(ui, |ui| {
+            // The window edge is not near.
+            ui.spacing_mut().scroll.bar_outer_margin = 0.0;
             ui.set_min_width(width);
             content(ui);
         })
@@ -4291,8 +4305,8 @@ fn dropdown_on<R>(
 pub(crate) struct ValueMenu {
     id: u32,
     is_new: bool,
-    /// Entry chosen with the wheel or the arrow keys. A click anywhere in the list takes it, as
-    /// long as the pointer has not been moved to another entry.
+    /// Entry chosen with the wheel or the arrow keys. A click on the field or anywhere in the
+    /// list takes it, unless the pointer has been moved to another entry.
     pick: Option<usize>,
     pointer_at_pick: Option<Pos2>,
     /// Part of a wheel step, from touchpads and wheels that report less than one.
@@ -4362,14 +4376,19 @@ fn show_value_menu(
     let pointer = ctx.pointer_latest_pos();
     // Where the list was in the last frame. There is none yet when it has just been opened.
     let area = ctx.memory(|memory| memory.area_rect(popup_id));
-    let pointer_inside = !menu.is_new
-        && area.is_some_and(|area| pointer.is_some_and(|pointer| area.contains(pointer)));
+    let area = area.filter(|_| !menu.is_new);
+    let on_field = pointer.is_some_and(|pointer| anchor.contains(pointer));
+    let on_list = pointer.is_some_and(|pointer| area.is_some_and(|area| area.contains(pointer)));
+    // The small gap between them belongs to it, too.
+    let between = pointer
+        .is_some_and(|pointer| area.is_some_and(|area| area.union(anchor).contains(pointer)));
 
-    let mut steps = if pointer_inside {
-        menu.wheel_steps(&ctx)
-    } else {
-        0
-    };
+    let mut steps = 0;
+    if on_field || on_list || between {
+        steps = menu.wheel_steps(&ctx);
+        // The field lies in the settings list, which must not scroll away below it.
+        ctx.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+    }
     if !menu.is_new {
         ctx.input(|input| {
             steps += isize::from(input.key_pressed(egui::Key::ArrowDown));
@@ -4377,6 +4396,7 @@ fn show_value_menu(
         });
     }
     if let (Some(pointer), Some(before)) = (pointer, menu.pointer_at_pick)
+        && on_list
         && pointer.distance(before) > STEADY
     {
         menu.pick = None;
@@ -4431,6 +4451,9 @@ fn show_value_menu(
                 }
             });
     });
+    if on_field && !on_list && ctx.input(|input| input.pointer.primary_clicked()) {
+        chosen = chosen.or(menu.pick);
+    }
     let close = !menu.is_new && area.is_some_and(|area| dropdown_should_close(&ctx, area, anchor));
     menu.is_new = false;
     MenuResult { chosen, close }
@@ -4454,7 +4477,7 @@ fn dropdown_should_close(ctx: &egui::Context, area_rect: Rect, anchor_rect: Rect
 /// clicked.
 fn description_header(ui: &mut Ui, rect: Rect, theme: &NpiTheme, collapsed: bool) -> bool {
     let resp = ui.interact(rect, Id::unique("description-header"), Sense::click());
-    let hovered = ui.rect_contains_pointer(rect);
+    let hovered = hovers(ui, rect);
     ui.painter().text(
         Pos2::new(rect.left() + 16.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -4498,7 +4521,7 @@ fn favorite_star(
     visible: bool,
 ) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
-    let hovered = ui.rect_contains_pointer(rect);
+    let hovered = hovers(ui, rect);
     if favorite || visible || hovered {
         let color = if favorite {
             theme.gold
@@ -4558,7 +4581,7 @@ fn picker_row(
 ) -> (egui::Response, bool) {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
-    let highlighted = picked || ui.rect_contains_pointer(rect);
+    let highlighted = picked || hovers(ui, rect);
     if highlighted || selected {
         let fill = if highlighted {
             theme.row_hover
@@ -4660,7 +4683,7 @@ fn popup_row_lit(
     lit: Option<bool>,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let hovered = lit.unwrap_or_else(|| ui.rect_contains_pointer(rect));
+    let hovered = lit.unwrap_or_else(|| hovers(ui, rect));
     if hovered {
         let fill = theme.green.gamma_multiply(0.22);
         ui.painter().rect_filled(rect, 4.0, fill);
@@ -4769,7 +4792,7 @@ fn toolbar_button(
         } else {
             egui::CursorIcon::NotAllowed
         });
-    let hovered = enabled && ui.rect_contains_pointer(rect);
+    let hovered = enabled && hovers(ui, rect);
     let pressed = hovered && ui.input(|i| i.pointer.primary_down());
     if hovered {
         ui.painter().rect_filled(
@@ -4851,7 +4874,7 @@ fn title_icon_button(
         )
         .on_hover_text(tooltip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if ui.rect_contains_pointer(hit) {
+    if hovers(ui, hit) {
         ui.painter()
             .rect_filled(rect, 6.0, titlebar_tint(theme, 0.16));
     } else {
@@ -4917,7 +4940,7 @@ fn window_control(ui: &mut Ui, rect: Rect, hover_fill: Color32) -> egui::Respons
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::Default);
-    if ui.rect_contains_pointer(hit) {
+    if hovers(ui, hit) {
         ui.painter().rect_filled(rect, 0.0, hover_fill);
     }
     resp
@@ -5410,7 +5433,7 @@ fn bit_editor_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
                             Vec2::new(ui.available_width(), 24.0),
                             Sense::click(),
                         );
-                        let hovered = ui.rect_contains_pointer(rect);
+                        let hovered = hovers(ui, rect);
                         if hovered {
                             ui.painter().rect_filled(rect, 4.0, theme.row_hover);
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -6052,6 +6075,82 @@ mod ui_tests {
         }
     }
 
+    #[test]
+    fn entries_end_beside_the_scroll_bar() {
+        let ctx = egui::Context::default();
+        apply_upstream_theme(ctx.clone(), "DarkTheme.xaml", Density::Modern);
+        let theme = NpiTheme::by_name("DarkTheme.xaml");
+        let mut free = f32::NAN;
+        // The bar appears once the height of the content is known, and grows for a moment.
+        for time in 0..5 {
+            let input = egui::RawInput {
+                time: Some(f64::from(time)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let right = ui.available_rect_before_wrap().right();
+                egui::ScrollArea::vertical()
+                    .max_height(100.0)
+                    .show(ui, |ui| {
+                        for _ in 0..20 {
+                            let row = popup_row(ui, &theme, "entry", false, 26.0);
+                            free = right - row.rect.right();
+                        }
+                    });
+            });
+            output.textures_delta.clear();
+        }
+        let bar = ctx.global_style().spacing.scroll.allocated_width();
+        assert!(bar >= 12.0 && (free - bar).abs() < 0.5, "{free} for {bar}");
+    }
+
+    #[test]
+    fn dragging_a_scroll_bar_lights_up_nothing_else() {
+        let ctx = egui::Context::default();
+        let entry = |index: usize| {
+            Rect::from_min_size(Pos2::new(0.0, 30.0 * index as f32), Vec2::new(200.0, 30.0))
+        };
+        // Like egui's scroll bar, on top of the entries at their right end.
+        let bar = Rect::from_min_size(Pos2::new(190.0, 0.0), Vec2::new(10.0, 300.0));
+        let lit = |events: Vec<egui::Event>| {
+            let mut lit = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                for index in 0..10 {
+                    ui.interact(entry(index), Id::unique(("entry", index)), Sense::click());
+                    lit.extend(hovers(ui, entry(index)).then_some(index));
+                }
+                ui.interact(bar, Id::unique("bar"), Sense::click_and_drag());
+            });
+            output.textures_delta.clear();
+            lit
+        };
+        let moved = |x: f32, y: f32| vec![egui::Event::PointerMoved(Pos2::new(x, y))];
+        let button = |x: f32, y: f32, pressed| {
+            vec![egui::Event::PointerButton {
+                pos: Pos2::new(x, y),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        lit(moved(195.0, 15.0));
+        assert_eq!(lit(moved(195.0, 15.0)), [0]);
+        lit(button(195.0, 15.0, true));
+        for y in [45.0, 100.0, 15.0] {
+            lit(moved(195.0, y));
+            assert_eq!(lit(moved(150.0, y)), [0usize; 0], "at {y}");
+        }
+        lit(button(150.0, 75.0, false));
+        assert_eq!(lit(moved(150.0, 75.0)), [2], "released");
+        lit(button(150.0, 75.0, true));
+        assert_eq!(lit(Vec::new()), [2], "a pressed entry stays lit");
+    }
+
     /// An open value list with ten entries, of which the third is the current one.
     struct MenuTest {
         ctx: egui::Context,
@@ -6160,6 +6259,22 @@ mod ui_tests {
         let pointer = pointer + Vec2::new(3.0, -4.0);
         test.point(pointer);
         assert_eq!(test.click(pointer), Some(8));
+    }
+
+    #[test]
+    fn the_wheel_also_works_on_the_field_that_opened_the_list() {
+        let mut test = MenuTest::open();
+        let field = MENU_ANCHOR.center();
+        test.point(field);
+        assert_eq!(test.click(field), None, "nothing picked yet");
+        assert!(!test.close);
+        test.wheel(egui::MouseWheelUnit::Line, -2.0);
+        assert_eq!(test.menu.pick, Some(4));
+        let below = test.ctx.input(|input| input.smooth_scroll_delta());
+        assert_eq!(below, Vec2::ZERO, "the settings list stays in place");
+        let elsewhere = field + Vec2::new(60.0, 5.0);
+        test.point(elsewhere);
+        assert_eq!(test.click(elsewhere), Some(4));
     }
 
     #[test]

@@ -467,8 +467,8 @@ fn invalid_value_note(typed: &str) -> String {
     )
 }
 
-/// A turning arc. egui's spinner requests the next frame at once, and without a graphics
-/// driver nothing limits that to the display: it drew thousands of frames per second.
+/// A turning arc that draws fewer frames than egui's spinner, which follows the display.
+/// The processor has better things to do while the driver loads.
 fn waiting_indicator(ui: &mut Ui, color: Color32) {
     const FRAME_TIME: std::time::Duration = std::time::Duration::from_millis(33);
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());

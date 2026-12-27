@@ -32,6 +32,9 @@ mod settings;
 mod single_instance;
 mod text_rendering;
 mod updates;
+#[cfg(target_os = "windows")]
+#[expect(unsafe_code, reason = "calls Windows functions")]
+mod win32;
 
 use std::{env, path::PathBuf, process::ExitCode, thread};
 
@@ -361,17 +364,7 @@ fn retry_forward_to_running(cli: &Cli) -> bool {
 /// invisible exit would leave the user wondering why nothing happened.
 #[cfg(target_os = "windows")]
 fn show_warning_box(title: &str, text: &str) {
-    const MB_ICONWARNING: u32 = 0x0000_0030;
-    let wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let wide_title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            wide_text.as_ptr(),
-            wide_title.as_ptr(),
-            MB_ICONWARNING,
-        );
-    }
+    win32::show_warning(title, text);
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -379,37 +372,16 @@ fn show_warning_box(title: &str, text: &str) {
     eprintln!("{title}: {text}");
 }
 
-#[cfg(target_os = "windows")]
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn MessageBoxW(
-        hwnd: *mut std::ffi::c_void,
-        text: *const u16,
-        caption: *const u16,
-        flags: u32,
-    ) -> i32;
-}
-
 /// Attaches this GUI-subsystem process to its parent console so `eprintln!`
 /// diagnostics and `--help` output are visible in console launches. Best-effort:
 /// failures (no parent console, already attached) are ignored silently.
 #[cfg(target_os = "windows")]
 fn attach_parent_console() {
-    /// `ATTACH_PARENT_PROCESS` — `(DWORD)-1`.
-    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
-    unsafe {
-        AttachConsole(ATTACH_PARENT_PROCESS);
-    }
+    win32::attach_parent_console();
 }
 
 #[cfg(not(target_os = "windows"))]
 fn attach_parent_console() {}
-
-#[cfg(target_os = "windows")]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn AttachConsole(process_id: u32) -> i32;
-}
 
 fn parse_cli() -> Cli {
     let mut cli = Cli::default();

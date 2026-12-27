@@ -2,8 +2,9 @@
 
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
+    time::Duration,
 };
 
 use eframe::egui;
@@ -54,8 +55,8 @@ pub trait Backend {
         &mut self,
         games: &[Vec<PathBuf>],
     ) -> NvResult<Vec<Vec<Option<String>>>>;
-    #[allow(dead_code)] // available through Backend for future conflict reporting
-    fn find_profiles_using_application(&mut self, application: &str) -> Vec<String>;
+    /// Gives back memory that only speeds up operations that follow each other closely.
+    fn release_memory(&mut self) {}
 }
 
 /// For each game, the profile of each of its executables.
@@ -201,6 +202,10 @@ impl Drop for DriverClient {
     }
 }
 
+/// How long the worker keeps the driver's database in memory after the last command.
+/// Long enough to look through several profiles in a row.
+const KEEP_MEMORY: Duration = Duration::from_secs(10);
+
 fn worker(
     commands: Receiver<DriverCommand>,
     events: Sender<DriverEvent>,
@@ -212,7 +217,7 @@ fn worker(
     // A failed init must not kill the worker: the empty state offers "Retry
     // connection", which arrives here as `RefreshProfiles` and reopens the
     // backend (upstream shows a message box; we keep the spinner instead).
-    let mut backend: Option<Box<dyn Backend + Send>> = match open_backend(use_mock) {
+    let mut backend: Option<Box<dyn Backend>> = match open_backend(use_mock) {
         Ok(backend) => Some(backend),
         Err(error) => {
             emit(&events, &ctx, DriverEvent::Error(error.to_string()));
@@ -228,7 +233,20 @@ fn worker(
     }
 
     let mut last_resolve_ids: Vec<u32> = Vec::new();
-    while let Ok(command) = commands.recv() {
+    loop {
+        let command = match commands.recv_timeout(KEEP_MEMORY) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(backend) = backend.as_deref_mut() {
+                    backend.release_memory();
+                }
+                match commands.recv() {
+                    Ok(command) => command,
+                    Err(_) => break,
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         if matches!(command, DriverCommand::Shutdown) {
             break;
         }
@@ -432,13 +450,13 @@ fn worker(
 }
 
 /// Creates the backing store for a session (mock or real NVAPI).
-pub fn open_backend(use_mock: bool) -> std::result::Result<Box<dyn Backend + Send>, NvApiError> {
+pub fn open_backend(use_mock: bool) -> std::result::Result<Box<dyn Backend>, NvApiError> {
     if use_mock {
         return Ok(Box::new(crate::mock::MockNvApi::new_mock()));
     }
     #[cfg(target_os = "windows")]
     {
-        crate::nvapi::NvApi::new().map(|api| Box::new(api) as Box<dyn Backend + Send>)
+        crate::nvapi::NvApi::new().map(|api| Box::new(api) as Box<dyn Backend>)
     }
     #[cfg(not(target_os = "windows"))]
     {

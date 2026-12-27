@@ -11,9 +11,7 @@
 /// Whether the current process runs with an administrator token.
 #[cfg(target_os = "windows")]
 pub fn is_elevated() -> bool {
-    // IsUserAnAdmin is deprecated by Microsoft but still universally available
-    // and exactly matches the check upstream's AdminHelper performs.
-    unsafe { IsUserAnAdmin() != 0 }
+    crate::win32::is_user_admin()
 }
 
 /// Relaunches the current executable with the same arguments via the UAC
@@ -22,51 +20,15 @@ pub fn is_elevated() -> bool {
 /// prompt or elevation failed (the caller should continue unelevated).
 #[cfg(target_os = "windows")]
 pub fn relaunch_elevated(arguments: &[String]) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-
-    const SW_SHOWNORMAL: i32 = 1;
-
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
-    let file: Vec<u16> = exe
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let parameter_line = quote_arguments(arguments);
-    let parameters: Vec<u16> = parameter_line
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
     // The UAC broker launches the elevated process, so it does not inherit this
     // process's working directory. Pass it explicitly, otherwise relative
     // arguments (`nvoxide foo.nip`) resolve against the broker's
     // directory and the file is silently not found.
-    let directory: Option<Vec<u16>> = std::env::current_dir().ok().map(|dir| {
-        dir.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    });
-    let directory_ptr = directory
-        .as_ref()
-        .map_or(std::ptr::null(), |dir| dir.as_ptr());
-
-    // ShellExecuteW returns a value > 32 on success; a cancelled UAC prompt
-    // surfaces as SE_ERR_ACCESSDENIED (5).
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            parameters.as_ptr(),
-            directory_ptr,
-            SW_SHOWNORMAL,
-        )
-    };
-    result > 32
+    let directory = std::env::current_dir().ok();
+    crate::win32::run_as_admin(&exe, &quote_arguments(arguments), directory.as_deref())
 }
 
 /// Standard Windows command-line quoting (CommandLineToArgvW rules).
@@ -117,18 +79,4 @@ pub fn is_elevated() -> bool {
 #[cfg(not(target_os = "windows"))]
 pub fn relaunch_elevated(_arguments: &[String]) -> bool {
     false
-}
-
-#[cfg(target_os = "windows")]
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn ShellExecuteW(
-        hwnd: *mut std::ffi::c_void,
-        verb: *const u16,
-        file: *const u16,
-        parameters: *const u16,
-        directory: *const u16,
-        show_flags: i32,
-    ) -> isize;
-    fn IsUserAnAdmin() -> i32;
 }

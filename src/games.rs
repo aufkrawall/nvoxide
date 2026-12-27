@@ -915,23 +915,8 @@ mod windows {
     /// Roots of the built-in drives. Network and removable drives are left out:
     /// they can block for a long time.
     fn fixed_drives() -> Vec<PathBuf> {
-        const DRIVE_FIXED: u32 = 3;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetLogicalDrives() -> u32;
-            fn GetDriveTypeW(root: *const u16) -> u32;
-        }
-        // SAFETY: no arguments and no preconditions.
-        let present = unsafe { GetLogicalDrives() };
-        ('A'..='Z')
-            .enumerate()
-            .filter(|(bit, _)| present & (1 << bit) != 0)
-            .map(|(_, letter)| format!("{letter}:\\"))
-            .filter(|root| {
-                let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
-                // SAFETY: `wide` is null-terminated and outlives the call.
-                unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_FIXED }
-            })
+        crate::win32::fixed_drives()
+            .into_iter()
             .map(PathBuf::from)
             .collect()
     }

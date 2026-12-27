@@ -673,8 +673,10 @@ impl crate::driver::Backend for MockNvApi {
             })
             .collect())
     }
+}
 
-    fn find_profiles_using_application(&mut self, application: &str) -> Vec<String> {
+impl MockNvApi {
+    fn find_profiles_using_application(&self, application: &str) -> Vec<String> {
         let lower = application.to_lowercase();
         let mut matches = Vec::new();
         for profile in &self.store {
@@ -753,7 +755,7 @@ impl MockNvApi {
         self.profiles.clear();
 
         let mut profile_names: Vec<String> = Vec::new();
-        for block in crate::nvapi::split_profile_blocks_public(text) {
+        for block in crate::nvapi::split_profile_blocks(text) {
             let Some(name) = block
                 .lines()
                 .find_map(|line| line.trim().strip_prefix("Profile "))

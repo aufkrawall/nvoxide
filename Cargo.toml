@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22.1"
+bytemuck = { version = "1.25", features = ["derive", "extern_crate_alloc", "min_const_generics"] }
 # CPU renderer only, from the egui-clearcpu fork (see [patch.crates-io] below).
 eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "links", "persistence", "software"] }
 # Only for `set_pointer_stable_rect`; eframe pulls it in anyway.
@@ -34,9 +35,14 @@ winresource = "0.1"
 # On Linux the shared build then only fails at runtime when NVIDIA's nvapi64.dll is absent.
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.55"
-# DirectWrite's ClearType parameters for sub-pixel text (src/text_rendering.rs).
+# The Windows functions wrapped in src/win32.rs.
 windows = { version = "0.62", features = [
+    "Win32_Globalization",
     "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -54,13 +60,18 @@ strip = "symbols"
 opt-level = 1
 
 [lints.rust]
+# Unsafe code needs an `#[expect(unsafe_code, reason = "...")]` on its module and a
+# `SAFETY:` comment at every block. Today: src/nvapi/ffi.rs and src/win32.rs.
+unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 
 [lints.clippy]
-all = "warn"
-redundant_clone = { level = "warn", priority = 1 }
-large_enum_variant = { level = "allow", priority = 1 }
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+redundant_clone = { level = "warn", priority = 0 }
+large_enum_variant = { level = "allow", priority = 0 }
 
 # Every egui crate in Cargo.lock must come from the fork, all from the same tag;
 # patching only some of them puts two incompatible copies of egui in the build.

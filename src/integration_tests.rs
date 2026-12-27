@@ -7,7 +7,7 @@ mod tests {
     use crate::model::{ProfileEdits, SettingEdit, SettingType, SettingValue};
     use crate::nip::{NipProfiles, profile_to_nip};
 
-    fn mock() -> Box<dyn Backend + Send> {
+    fn mock() -> Box<dyn Backend> {
         open_backend(true).expect("mock backend must construct")
     }
 
@@ -346,7 +346,7 @@ mod tests {
                 }
                 text.push_str(&format!("EndProfile{eol}"));
             }
-            let blocks = crate::nvapi::split_profile_blocks_public(&text);
+            let blocks = crate::nvapi::split_profile_blocks(&text);
             assert_eq!(blocks.len(), 2, "{label}");
             for (profile_index, block) in blocks.iter().enumerate() {
                 assert!(

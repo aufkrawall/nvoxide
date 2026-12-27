@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const INTERNAL_SETTINGS_KEY: [u8; 256] = [
     0x2f, 0x7c, 0x4f, 0x8b, 0x20, 0x24, 0x52, 0x8d, 0x26, 0x3c, 0x94, 0x77, 0xf3, 0x7c, 0x98, 0xa5,
@@ -19,28 +19,26 @@ pub const INTERNAL_SETTINGS_KEY: [u8; 256] = [
     0x71, 0xb5, 0x45, 0x19, 0xb8, 0x53, 0xfc, 0xdf, 0x24, 0xbe, 0x22, 0x1c, 0x79, 0xbf, 0x42, 0x89,
 ];
 
+/// The predefined settings that the driver stores encrypted, by profile.
 #[derive(Debug, Clone, Default)]
 pub struct InternalSettingMap {
-    keys: HashSet<String>,
+    profiles: HashMap<String, HashSet<u32>>,
 }
 
 impl InternalSettingMap {
-    pub fn parse_dump(text: &str) -> Self {
-        let mut current_profile = String::new();
-        let mut keys = HashSet::new();
-        for line in text.lines() {
-            if let Some(profile) = parse_profile_name(line) {
-                current_profile = profile.to_owned();
-            }
-            if let Some(id) = parse_internal_id(line) {
-                keys.insert(format_key(&current_profile, id));
-            }
+    pub fn insert(&mut self, profile: &str, setting_id: u32) {
+        if let Some(ids) = self.profiles.get_mut(profile) {
+            ids.insert(setting_id);
+        } else {
+            self.profiles
+                .insert(profile.to_owned(), HashSet::from([setting_id]));
         }
-        Self { keys }
     }
 
     pub fn contains(&self, profile: &str, setting_id: u32) -> bool {
-        self.keys.contains(&format_key(profile, setting_id))
+        self.profiles
+            .get(profile)
+            .is_some_and(|ids| ids.contains(&setting_id))
     }
 }
 
@@ -70,41 +68,4 @@ pub fn decrypt_wide_raw(raw: &[u8], setting_id: u32) -> String {
         .take_while(|word| *word != 0)
         .collect::<Vec<_>>();
     String::from_utf16_lossy(&words)
-}
-
-fn parse_profile_name(line: &str) -> Option<&str> {
-    let trimmed = line.trim_start();
-    let rest = trimmed.strip_prefix("Profile")?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let end = rest.find('"')?;
-    Some(&rest[..end])
-}
-
-fn parse_internal_id(line: &str) -> Option<u32> {
-    if !line.contains("InternalSettingFlag=V0") {
-        return None;
-    }
-    let marker = "ID_0x";
-    let start = line.find(marker)? + marker.len();
-    let digits = line[start..]
-        .chars()
-        .take_while(|ch| ch.is_ascii_hexdigit())
-        .collect::<String>();
-    u32::from_str_radix(&digits, 16).ok()
-}
-
-fn format_key(profile: &str, setting_id: u32) -> String {
-    format!("{profile}{setting_id:08x}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_internal_flags() {
-        let dump = "Profile \"Example\"\n    ID_0x1234ABCD = 0x0 InternalSettingFlag=V0\n";
-        let map = InternalSettingMap::parse_dump(dump);
-        assert!(map.contains("Example", 0x1234_ABCD));
-    }
 }

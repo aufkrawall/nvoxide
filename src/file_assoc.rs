@@ -193,26 +193,7 @@ mod imp {
     /// Tells the shell that a file association changed so Explorer refreshes the
     /// icon and the "Open with" entry without waiting for a restart.
     pub fn notify_shell_changed() {
-        const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
-        const SHCNF_IDLIST: u32 = 0x0000;
-        unsafe {
-            SHChangeNotify(
-                SHCNE_ASSOCCHANGED,
-                SHCNF_IDLIST,
-                std::ptr::null(),
-                std::ptr::null(),
-            );
-        }
-    }
-
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn SHChangeNotify(
-            event_id: i32,
-            flags: u32,
-            item1: *const std::ffi::c_void,
-            item2: *const std::ffi::c_void,
-        );
+        crate::win32::notify_associations_changed();
     }
 }
 

@@ -1572,6 +1572,7 @@ name = "nvoxide"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "bytemuck",
  "eframe",
  "egui-winit",
  "image",

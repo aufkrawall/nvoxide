@@ -131,7 +131,8 @@ The code layout mirrors the original module structure:
 
 | Rust module | Origin (C#) |
 |-------------|-------------|
-| `src/nvapi.rs` | `Native/NVAPI/NvapiDrsWrapper.cs` + session/FFI helpers |
+| `src/nvapi.rs`, `src/nvapi/` | `Native/NVAPI/NvapiDrsWrapper.cs`: `ffi` wraps the library, `api` has the operations, `dump` reads the text export |
+| `src/win32.rs` | new: safe wrappers around Windows functions |
 | `src/driver.rs` | UI↔worker command/event plumbing |
 | `src/mock.rs` | `NvapiDrsWrapper.Mock.cs` |
 | `src/driver_constants.rs` | `Native/NVAPI/NvApiDriverSettings.h` (generated tables) |

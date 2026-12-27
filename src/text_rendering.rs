@@ -49,57 +49,18 @@ impl TextRendering {
 
     #[cfg(target_os = "windows")]
     pub fn from_system() -> Self {
-        use windows::{
-            Win32::{
-                Graphics::DirectWrite::{
-                    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
-                    IDWriteRenderingParams1,
-                },
-                UI::WindowsAndMessaging::{
-                    FE_FONTSMOOTHINGCLEARTYPE, GetSystemMetrics, SM_REMOTESESSION,
-                    SPI_GETFONTSMOOTHING, SPI_GETFONTSMOOTHINGTYPE,
-                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
-                },
-            },
-            core::Interface,
-        };
-
         let mut result = Self::default();
-        let (mut smoothing, mut kind) = (0u32, 0u32);
-        // SAFETY: both settings are 32-bit values that outlive the calls, and the
-        // DirectWrite objects are reference counted and released on drop.
-        unsafe {
-            let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
-            let _ = SystemParametersInfoW(
-                SPI_GETFONTSMOOTHING,
-                0,
-                Some((&raw mut smoothing).cast()),
-                flags,
-            );
-            let _ = SystemParametersInfoW(
-                SPI_GETFONTSMOOTHINGTYPE,
-                0,
-                Some((&raw mut kind).cast()),
-                flags,
-            );
-            // Remote sessions rescale and recompress; color fringes only hurt there.
-            let remote = GetSystemMetrics(SM_REMOTESESSION) != 0;
-            let Ok(factory) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)
-            else {
-                return result;
-            };
-            let Ok(params) = factory.CreateRenderingParams() else {
-                return result;
-            };
-            result.gamma = params.GetGamma();
-            result.contrast = params.GetEnhancedContrast();
-            result.cleartype_level = params.GetClearTypeLevel();
-            if let Ok(params) = params.cast::<IDWriteRenderingParams1>() {
-                result.grayscale_contrast = params.GetGrayscaleEnhancedContrast();
-            }
-            if smoothing != 0 && kind == FE_FONTSMOOTHINGCLEARTYPE && !remote {
-                result.subpixel = subpixel_mode(params.GetPixelGeometry().0);
-            }
+        let Some(system) = crate::win32::text_parameters() else {
+            return result;
+        };
+        result.gamma = system.gamma;
+        result.contrast = system.contrast;
+        result.cleartype_level = system.cleartype_level;
+        if let Some(contrast) = system.grayscale_contrast {
+            result.grayscale_contrast = contrast;
+        }
+        if crate::win32::uses_cleartype() {
+            result.subpixel = subpixel_mode(system.pixel_geometry);
         }
         result
     }

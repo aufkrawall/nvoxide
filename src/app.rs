@@ -2602,67 +2602,7 @@ impl InspectorApp {
 /// pixel position, as `(left, top, right, bottom)`.
 #[cfg(target_os = "windows")]
 fn monitor_work_area_containing(x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {
-    use std::ffi::c_void;
-
-    #[repr(C)]
-    struct WinPoint {
-        x: i32,
-        y: i32,
-    }
-    #[repr(C)]
-    struct WinRect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-    #[repr(C)]
-    struct MonitorInfo {
-        size: u32,
-        monitor: WinRect,
-        work: WinRect,
-        flags: u32,
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MonitorFromPoint(point: WinPoint, flags: u32) -> *mut c_void;
-        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
-    }
-
-    const MONITOR_DEFAULT_TO_NEAREST: u32 = 2;
-
-    unsafe {
-        let monitor = MonitorFromPoint(WinPoint { x, y }, MONITOR_DEFAULT_TO_NEAREST);
-        if monitor.is_null() {
-            return None;
-        }
-        let mut info = MonitorInfo {
-            size: std::mem::size_of::<MonitorInfo>() as u32,
-            monitor: WinRect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            work: WinRect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            flags: 0,
-        };
-        if GetMonitorInfoW(monitor, &mut info) == 0 {
-            return None;
-        }
-        Some((
-            info.work.left,
-            info.work.top,
-            info.work.right,
-            info.work.bottom,
-        ))
-    }
+    crate::win32::work_area_near(x, y)
 }
 
 #[cfg(not(target_os = "windows"))]

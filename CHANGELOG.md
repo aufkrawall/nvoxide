@@ -16,6 +16,8 @@ The entries describe the differences from the original.
 ### Changed
 
 - **Single file:** `nvoxide.exe` needs no .NET or other runtime. The setting catalogs are built in; a `CustomSettingNames.xml` or `Reference.xml` next to the executable still replaces them.
+- **Much faster driver access:** the driver's profile database is loaded once for consecutive operations instead of every time. On a PC with 8,000 profiles, opening a profile takes less than a millisecond instead of 140, and exporting all customized profiles about a second instead of many minutes.
+- **`nvapi64.dll` only from the Windows folder:** a file of that name next to the program is not loaded.
 - **CPU rendering:** the window is drawn without the graphics driver, and its text follows the Windows ClearType settings. `-useSoftwareRendering` is accepted and has no effect.
 - **Own settings folder:** settings are kept in `%LOCALAPPDATA%\nvoxide`. The original's `settings.xml` is copied over on the first start and never changed. Favorite profiles are stored next to it in `nvoxide.xml`.
 - **`.nip` files keep opening in the original:** if Nvidia Profile Inspector is registered for them, nvoxide leaves that unchanged.

@@ -30,6 +30,7 @@ include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 mod nvapi;
 mod settings;
 mod single_instance;
+mod startup_trace;
 mod text_rendering;
 mod updates;
 #[cfg(target_os = "windows")]
@@ -68,6 +69,7 @@ fn main() -> ExitCode {
     // silently (no parent console, or already attached).
     attach_parent_console();
 
+    startup_trace::mark("process started");
     let cli = parse_cli();
     if cli.help {
         print_help();
@@ -159,6 +161,9 @@ fn main() -> ExitCode {
         }
     };
 
+    // At the same time as the window, because each takes a while.
+    let driver = driver::DriverClient::spawn(cli.mock);
+
     let startup_imports = cli.nip_files;
     let show_only_csn = cli.show_only_csn;
     let startup_import_mode = cli.import_mode;
@@ -188,6 +193,7 @@ fn main() -> ExitCode {
     // shader compiler is involved, so this driver tool still starts when the
     // graphics driver itself is broken.
     let native_options = build_native_options(&stored_settings);
+    startup_trace::mark("window requested");
     let result = eframe::run_native(
         "nvoxide",
         native_options,
@@ -197,6 +203,7 @@ fn main() -> ExitCode {
             // nothing to do here besides constructing the app.
             Ok(Box::new(OriginalInspectorApp::new_with_forwarding(
                 cc,
+                driver,
                 startup_imports,
                 show_only_csn,
                 cli.disable_scan,

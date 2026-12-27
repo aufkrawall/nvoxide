@@ -2,7 +2,10 @@
 
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc, OnceLock,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -158,10 +161,15 @@ pub enum DriverEvent {
 pub struct DriverClient {
     tx: Sender<DriverCommand>,
     rx: Receiver<DriverEvent>,
+    /// The user interface to wake up for events, once it exists.
+    ui: Arc<OnceLock<egui::Context>>,
 }
 
 impl DriverClient {
-    pub fn spawn(ctx: egui::Context, use_mock: bool) -> Self {
+    /// Starts to open the driver. This takes longer than creating the window, so it is
+    /// started first and both run at the same time; see [`Self::connect_ui`].
+    pub fn spawn(use_mock: bool) -> Self {
+        let ui = Arc::new(OnceLock::new());
         let (cmd_tx, cmd_rx) = mpsc::channel::<DriverCommand>();
         let (event_tx, event_rx) = mpsc::channel::<DriverEvent>();
         // A failed spawn is practically unreachable (thread creation only
@@ -172,9 +180,10 @@ impl DriverClient {
         // still beats a panic in the UI process.)
         let spawned = {
             let worker_event_tx = event_tx.clone();
+            let ui = Arc::clone(&ui);
             thread::Builder::new()
                 .name("npi-nvapi".into())
-                .spawn(move || worker(cmd_rx, worker_event_tx, ctx, use_mock))
+                .spawn(move || worker(cmd_rx, worker_event_tx, ui, use_mock))
         };
         if spawned.is_err() {
             let _ = event_tx.send(DriverEvent::Error(
@@ -184,7 +193,14 @@ impl DriverClient {
         Self {
             tx: cmd_tx,
             rx: event_rx,
+            ui,
         }
+    }
+
+    /// Call this before the first frame. That frame collects the events so far, and later
+    /// ones request a new frame.
+    pub fn connect_ui(&self, ctx: egui::Context) {
+        let _ = self.ui.set(ctx);
     }
 
     pub fn send(&self, command: DriverCommand) {
@@ -209,10 +225,10 @@ const KEEP_MEMORY: Duration = Duration::from_secs(10);
 fn worker(
     commands: Receiver<DriverCommand>,
     events: Sender<DriverEvent>,
-    ctx: egui::Context,
+    ui: Arc<OnceLock<egui::Context>>,
     use_mock: bool,
 ) {
-    let send_event = |event| emit(&events, &ctx, event);
+    let send_event = |event| emit(&events, &ui, event);
 
     // A failed init must not kill the worker: the empty state offers "Retry
     // connection", which arrives here as `RefreshProfiles` and reopens the
@@ -220,17 +236,19 @@ fn worker(
     let mut backend: Option<Box<dyn Backend>> = match open_backend(use_mock) {
         Ok(backend) => Some(backend),
         Err(error) => {
-            emit(&events, &ctx, DriverEvent::Error(error.to_string()));
+            emit(&events, &ui, DriverEvent::Error(error.to_string()));
             None
         }
     };
 
+    crate::startup_trace::mark("driver opened");
     if let Some(backend) = backend.as_deref_mut() {
         match async_ready_state(backend) {
             Ok(event) => send_event(event),
             Err(error) => send_event(DriverEvent::Error(error)),
         }
     }
+    crate::startup_trace::mark("profiles listed");
 
     let mut last_resolve_ids: Vec<u32> = Vec::new();
     loop {
@@ -564,8 +582,32 @@ fn export_customized(
     ))))
 }
 
-fn emit(events: &Sender<DriverEvent>, ctx: &egui::Context, event: DriverEvent) {
-    if events.send(event).is_ok() {
+fn emit(events: &Sender<DriverEvent>, ui: &OnceLock<egui::Context>, event: DriverEvent) {
+    if events.send(event).is_ok()
+        && let Some(ctx) = ui.get()
+    {
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The driver usually starts to answer before the window exists.
+    #[test]
+    fn events_from_before_the_window_wait_for_it() {
+        let driver = DriverClient::spawn(true);
+        let ready = driver.rx.recv().expect("the worker runs");
+        assert!(matches!(ready, DriverEvent::Ready { .. }), "{ready:?}");
+        assert!(driver.ui.get().is_none());
+
+        let ctx = egui::Context::default();
+        driver.connect_ui(ctx.clone());
+        let (woken_tx, woken) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| woken_tx.send(()).unwrap_or_default());
+        driver.send(DriverCommand::RefreshProfiles);
+        woken.recv().expect("the event requests a frame");
+        assert!(matches!(driver.try_recv(), Some(DriverEvent::Profiles(_))));
     }
 }

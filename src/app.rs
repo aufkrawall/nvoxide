@@ -499,6 +499,7 @@ impl InspectorApp {
     ) -> Self {
         Self::new_with_forwarding(
             cc,
+            DriverClient::spawn(mock),
             startup_imports,
             show_only_csn,
             skip_scan,
@@ -508,7 +509,7 @@ impl InspectorApp {
         )
     }
 
-    /// Full constructor; `mock` selects the fake driver, `skip_scan` suppresses the
+    /// Full constructor; `mock` tells that `driver` is the fake one, `skip_scan` suppresses the
     /// initial modified-profile scan, `forwarded` receives payloads from
     /// secondary instances and `startup_import_mode` preselects the import
     /// prompt for files handed over on the command line (`-mergeImport` /
@@ -516,6 +517,7 @@ impl InspectorApp {
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_forwarding(
         cc: &eframe::CreationContext<'_>,
+        driver: DriverClient,
         startup_imports: Vec<PathBuf>,
         show_only_csn: bool,
         skip_scan: bool,
@@ -523,6 +525,7 @@ impl InspectorApp {
         forwarded: Option<std::sync::mpsc::Receiver<ForwardedPayload>>,
         startup_import_mode: Option<ImportMode>,
     ) -> Self {
+        driver.connect_ui(cc.egui_ctx.clone());
         let settings = UserSettings::load();
         apply_upstream_theme(
             cc.egui_ctx.clone(),
@@ -575,7 +578,7 @@ impl InspectorApp {
             vec![PendingImport::new(startup_imports, startup_import_mode)]
         };
         Self {
-            driver: DriverClient::spawn(cc.egui_ctx.clone(), mock),
+            driver,
             profile_meta_service: meta_service,
             settings,
             pending_describe_ids: HashSet::new(),

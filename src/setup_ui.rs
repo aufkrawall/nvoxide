@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use eframe::egui::{self, RichText};
 
 use crate::{
-    app::{Density, NpiTheme, apply_upstream_theme, load_png_texture},
+    app::{Density, NpiTheme, apply_upstream_theme},
     setup::{Failure, Places, Task},
 };
 
@@ -34,7 +34,7 @@ pub fn show(places: Places, task: Task) -> eframe::Result {
     eframe::run_native(
         "nvoxide Setup",
         options,
-        Box::new(|cc| Ok(Box::new(SetupWindow::new(&cc.egui_ctx, places, task)))),
+        Box::new(|_| Ok(Box::new(SetupWindow::new(places, task)))),
     )
 }
 
@@ -53,14 +53,13 @@ struct SetupWindow {
     installed: Option<String>,
     accepted: bool,
     theme: Option<egui::Theme>,
-    icon: Option<egui::TextureHandle>,
 }
 
 /// Name, position and whether it can be clicked, for the tests.
 type Buttons = Vec<(&'static str, egui::Rect, bool)>;
 
 impl SetupWindow {
-    fn new(ctx: &egui::Context, places: Places, task: Task) -> Self {
+    fn new(places: Places, task: Task) -> Self {
         let uninstall = matches!(task, Task::Uninstall);
         Self {
             page: if uninstall {
@@ -73,7 +72,6 @@ impl SetupWindow {
             work: Some((places, task)),
             accepted: false,
             theme: None,
-            icon: load_png_texture(ctx, "setup-icon", crate::EMBEDDED_APP_ICON_PNG),
         }
     }
 
@@ -135,9 +133,8 @@ impl SetupWindow {
 
     fn header(&self, ui: &mut egui::Ui, theme: &NpiTheme) {
         ui.horizontal(|ui| {
-            if let Some(icon) = &self.icon {
-                ui.image((icon.id(), egui::vec2(36.0, 36.0)));
-            }
+            let (logo, _) = ui.allocate_exact_size(egui::Vec2::splat(36.0), egui::Sense::hover());
+            crate::icons::logo(ui.painter(), logo);
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 let name = RichText::new("nvoxide").size(20.0).strong();
@@ -353,7 +350,7 @@ mod tests {
         };
         let task = Task::Install(sandbox.setup(b"program"), options);
         let ctx = egui::Context::default();
-        let mut window = SetupWindow::new(&ctx, places, task);
+        let mut window = SetupWindow::new(places, task);
 
         check_buttons_are_visible(&ctx, &mut window);
         click(&ctx, &mut window, "Next");
@@ -370,7 +367,7 @@ mod tests {
         assert!(folder.join("nvoxide.exe").exists());
 
         let (places, _) = window.work.take().expect("returned by the worker");
-        let mut window = SetupWindow::new(&ctx, places, Task::Uninstall);
+        let mut window = SetupWindow::new(places, Task::Uninstall);
         check_buttons_are_visible(&ctx, &mut window);
         click(&ctx, &mut window, "Remove");
         wait(&ctx, &mut window);
@@ -382,7 +379,7 @@ mod tests {
     fn a_failure_can_be_repeated() {
         let sandbox = Sandbox::new("repeat");
         let ctx = egui::Context::default();
-        let mut window = SetupWindow::new(&ctx, sandbox.places.clone(), Task::Uninstall);
+        let mut window = SetupWindow::new(sandbox.places.clone(), Task::Uninstall);
         window.page = Page::Done(Err(Failure {
             step: Step::Permission,
             code: 1223,

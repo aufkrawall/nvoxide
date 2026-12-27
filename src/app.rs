@@ -25,7 +25,8 @@ use crate::{
 };
 
 const PERSIST_KEY: &str = "npi-rs-state";
-const RELEASES_URL_ABOUT: &str = "https://github.com/Orbmu2k/nvidiaProfileInspector/releases";
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const ORIGINAL_REPOSITORY: &str = "https://github.com/Orbmu2k/nvidiaProfileInspector";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionState {
@@ -124,7 +125,7 @@ pub struct InspectorApp {
     create_profile_open: bool,
     new_profile_name: String,
     add_application_open: bool,
-    new_application: String,
+    new_application: NewApplication,
     /// One-shot focus request for the dialog text field; set when the dialog
     /// opens, consumed on the first frame so Tab navigation keeps working.
     dialog_focus_requested: bool,
@@ -179,7 +180,7 @@ pub struct InspectorApp {
     /// navigation is not overwritten by a resting cursor.
     profile_picker_pointer: Option<egui::Pos2>,
     pub(crate) group_filter_open: bool,
-    pub(crate) value_combo_open: Option<u32>,
+    pub(crate) value_menu: Option<ValueMenu>,
     pub(crate) defaults_menu_open: bool,
     pub(crate) export_menu_open: bool,
     pub(crate) import_menu_open: bool,
@@ -608,7 +609,7 @@ impl InspectorApp {
             new_profile_name: String::new(),
             add_application_open: false,
             dialog_focus_requested: false,
-            new_application: String::new(),
+            new_application: NewApplication::default(),
             new_find_file: String::new(),
             bit_editor: None,
             confirmations: VecDeque::new(),
@@ -641,7 +642,7 @@ impl InspectorApp {
             deleting_profile: None,
             profile_picker_pointer: None,
             group_filter_open: false,
-            value_combo_open: None,
+            value_menu: None,
             defaults_menu_open: false,
             export_menu_open: false,
             import_menu_open: false,
@@ -1044,7 +1045,7 @@ impl InspectorApp {
             || self.export_menu_open
             || self.import_menu_open
             || self.modified_menu_open
-            || self.value_combo_open.is_some();
+            || self.value_menu.is_some();
         let modal_open = self.create_profile_open
             || self.add_application_open
             || self.about_open
@@ -1174,7 +1175,7 @@ impl InspectorApp {
         // (re)load: the non-modal dialog would commit its state into the newly
         // loaded profile.
         self.bit_editor = None;
-        self.value_combo_open = None;
+        self.value_menu = None;
         self.status_note = format!(
             "{} — {} applications, {} driver settings",
             profile.summary.name,
@@ -1279,7 +1280,7 @@ impl InspectorApp {
         // Close dialogs that belong to the old profile immediately; the load
         // that follows also re-clears them in `on_profile_loaded`.
         self.bit_editor = None;
-        self.value_combo_open = None;
+        self.value_menu = None;
         self.status_note = format!("Loading {name}…");
         self.pending_profile_request = Some(name.clone());
         let resolve_ids = self.profile_meta_service.get_setting_ids();
@@ -2183,6 +2184,45 @@ fn setting_is_driver_customized(profile: Option<&ProfileData>, id: u32) -> bool 
 
 fn staged_reset(edits: &ProfileEdits, id: u32) -> bool {
     matches!(edits.settings.get(&id), Some(SettingEdit::Reset))
+}
+
+/// The input of the "Add Application" dialog.
+#[derive(Debug, Default)]
+pub(crate) struct NewApplication {
+    text: String,
+    /// Full path of the program, if it is known.
+    path: Option<String>,
+}
+
+impl NewApplication {
+    fn choose(&mut self, path: &std::path::Path) {
+        let path = path.display().to_string();
+        self.text = file_name(&path).to_owned();
+        self.path = Some(path);
+    }
+
+    fn unquoted(&self) -> &str {
+        self.text.trim().trim_matches('"')
+    }
+
+    fn is_path(&self) -> bool {
+        std::path::Path::new(self.unquoted()).is_absolute()
+    }
+
+    /// Takes over a typed path and forgets the chosen one when the name is another.
+    fn follow_text(&mut self) {
+        if self.is_path() {
+            self.path = Some(self.unquoted().to_owned());
+        } else if let Some(path) = &self.path
+            && !file_name(path).eq_ignore_ascii_case(self.unquoted())
+        {
+            self.path = None;
+        }
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
 /// Splits an Add Application input at an inline `FindFile=` marker.

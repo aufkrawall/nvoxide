@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use crate::icons;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Id, Label, Margin, Pos2, Rect, Sense, Stroke,
     TextStyle, Ui, UiBuilder, Vec2,
@@ -481,584 +482,11 @@ fn waiting_indicator(ui: &mut Ui, color: Color32) {
     ui.ctx().request_repaint_after(FRAME_TIME);
 }
 
-#[derive(Clone)]
-struct Assets {
-    /// The application icon.
-    logo: Option<egui::TextureHandle>,
-    /// Marks values and profiles that NVIDIA predefines.
-    predefined: Option<egui::TextureHandle>,
-    globe: Option<egui::TextureHandle>,
-    person: Option<egui::TextureHandle>,
-    gear: Option<egui::TextureHandle>,
-}
+/// The same in every theme, because the title bar with its globe is always dark.
+const GLOBAL_PROFILE_BLUE: Color32 = Color32::from_rgb(0x3F, 0xA3, 0xF5);
 
-pub(crate) fn load_png_texture(
-    ctx: &egui::Context,
-    name: &str,
-    bytes: &[u8],
-) -> Option<egui::TextureHandle> {
-    let decoded = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let size = [decoded.width() as usize, decoded.height() as usize];
-    let image = egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw());
-    Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
-}
-
-impl Assets {
-    fn load(ctx: &egui::Context) -> Self {
-        Self {
-            logo: load_png_texture(ctx, "app-icon", crate::EMBEDDED_APP_ICON_PNG),
-            predefined: load_png_texture(
-                ctx,
-                "icon-predefined",
-                crate::EMBEDDED_ICON_PREDEFINED_PNG,
-            ),
-            globe: load_png_texture(ctx, "npi-globe", crate::EMBEDDED_ICON_GLOBE_PNG),
-            person: load_png_texture(ctx, "npi-person", crate::EMBEDDED_ICON_PERSON_PNG),
-            gear: load_png_texture(ctx, "npi-gear", crate::EMBEDDED_ICON_GEAR_PNG),
-        }
-    }
-
-    fn draw(
-        &self,
-        which: &Option<egui::TextureHandle>,
-        ui: &Ui,
-        rect: Rect,
-        tint: Option<Color32>,
-    ) {
-        if let Some(texture) = which {
-            ui.painter().image(
-                texture.id(),
-                rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                tint.unwrap_or(Color32::WHITE),
-            );
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Vector icons (painter primitives)
-// ---------------------------------------------------------------------------
-
-mod icons {
-    use super::*;
-
-    fn stroke(radius: f32, color: Color32) -> Stroke {
-        Stroke::new(radius, color)
-    }
-
-    fn center(r: Rect) -> Pos2 {
-        r.center()
-    }
-
-    /// Sampled arc polyline; used for the circular refresh/undo glyphs.
-    fn arc_points(cx: Pos2, radius: f32, from_deg: f32, to_deg: f32) -> Vec<Pos2> {
-        let steps = 24;
-        (0..=steps)
-            .map(|i| {
-                let angle = (from_deg + (to_deg - from_deg) * i as f32 / steps as f32).to_radians();
-                Pos2::new(cx.x + angle.cos() * radius, cx.y + angle.sin() * radius)
-            })
-            .collect()
-    }
-
-    pub fn eye(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.5, c);
-        let cx = center(r);
-        let rx = r.width() * 0.46;
-        let ry = r.height() * 0.32;
-        // Two bezier halves forming the eye outline.
-        let shape = egui::Shape::from(egui::epaint::CubicBezierShape::from_points_stroke(
-            [
-                Pos2::new(cx.x - rx, cx.y),
-                Pos2::new(cx.x - rx * 0.5, cx.y - ry),
-                Pos2::new(cx.x + rx * 0.5, cx.y - ry),
-                Pos2::new(cx.x + rx, cx.y),
-            ],
-            false,
-            Color32::TRANSPARENT,
-            s,
-        ));
-        p.add(shape);
-        let shape = egui::Shape::from(egui::epaint::CubicBezierShape::from_points_stroke(
-            [
-                Pos2::new(cx.x + rx, cx.y),
-                Pos2::new(cx.x + rx * 0.5, cx.y + ry),
-                Pos2::new(cx.x - rx * 0.5, cx.y + ry),
-                Pos2::new(cx.x - rx, cx.y),
-            ],
-            false,
-            Color32::TRANSPARENT,
-            s,
-        ));
-        p.add(shape);
-        p.circle_stroke(cx, r.height() * 0.16, s);
-    }
-
-    pub fn plus_box(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.5, c);
-        let inner = Rect::from_center_size(center(r), Vec2::splat(r.height() * 0.76));
-        p.rect_stroke(inner, 3.0, s, egui::StrokeKind::Inside);
-        let cx = center(inner);
-        let arm = inner.width() * 0.24;
-        p.line_segment(
-            [Pos2::new(cx.x - arm, cx.y), Pos2::new(cx.x + arm, cx.y)],
-            s,
-        );
-        p.line_segment(
-            [Pos2::new(cx.x, cx.y - arm), Pos2::new(cx.x, cx.y + arm)],
-            s,
-        );
-    }
-
-    pub fn trash(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.5, c);
-        let cx = center(r);
-        let w = r.width() * 0.6;
-        let lid = r.top() + r.height() * 0.28;
-        let body = Rect::from_min_max(
-            Pos2::new(cx.x - w / 2.0, lid),
-            Pos2::new(cx.x + w / 2.0, r.bottom() - r.height() * 0.10),
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx.x - r.width() * 0.16, r.top() + r.height() * 0.14),
-                Pos2::new(cx.x + r.width() * 0.16, r.top() + r.height() * 0.14),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx.x, r.top() + r.height() * 0.14),
-                Pos2::new(cx.x, lid),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx.x - w / 2.0 - 2.5, lid),
-                Pos2::new(cx.x + w / 2.0 + 2.5, lid),
-            ],
-            s,
-        );
-        p.rect_stroke(body, 2.5, s, egui::StrokeKind::Inside);
-        for dx in [-w * 0.22, 0.0, w * 0.22] {
-            p.line_segment(
-                [
-                    Pos2::new(cx.x + dx, body.top() + body.height() * 0.24),
-                    Pos2::new(cx.x + dx, body.bottom() - body.height() * 0.14),
-                ],
-                s,
-            );
-        }
-    }
-
-    pub fn copy(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.5, c);
-        let h = r.height() * 0.62;
-        let back = Rect::from_min_max(
-            Pos2::new(r.left() + r.width() * 0.16, r.top() + r.height() * 0.06),
-            Pos2::new(
-                r.left() + r.width() * 0.16 + h * 0.85,
-                r.top() + r.height() * 0.06 + h * 0.85,
-            ),
-        );
-        p.rect_stroke(back, 2.5, s, egui::StrokeKind::Inside);
-        let front = Rect::from_min_max(
-            Pos2::new(
-                r.right() - h * 0.85 - r.width() * 0.04,
-                r.bottom() - h - r.height() * 0.04,
-            ),
-            Pos2::new(r.right() - r.width() * 0.04, r.bottom() - r.height() * 0.04),
-        );
-        p.rect_filled(front, 2.5, Color32::TRANSPARENT);
-        p.rect_stroke(front, 2.5, s, egui::StrokeKind::Inside);
-    }
-
-    pub fn bits(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.2, c);
-        let cell = r.height() * 0.30;
-        let gap = cell * 0.35;
-        let total_w = cell * 4.0 + gap * 3.0;
-        let start_x = center(r).x - total_w / 2.0;
-        for (row, y) in [center(r).y - cell - gap * 0.5, center(r).y + gap * 0.5]
-            .into_iter()
-            .enumerate()
-        {
-            let _ = row;
-            for (i, filled) in [true, false, false, true].into_iter().enumerate() {
-                let rect = Rect::from_min_size(
-                    Pos2::new(start_x + i as f32 * (cell + gap), y),
-                    Vec2::splat(cell),
-                );
-                if filled {
-                    p.rect_filled(rect, 1.5, c);
-                } else {
-                    p.rect_stroke(rect, 1.5, s, egui::StrokeKind::Inside);
-                }
-            }
-        }
-    }
-
-    pub fn export(p: &egui::Painter, r: Rect, c: Color32) {
-        tray_arrow(p, r, c, true);
-    }
-
-    pub fn import(p: &egui::Painter, r: Rect, c: Color32) {
-        tray_arrow(p, r, c, false);
-    }
-
-    fn tray_arrow(p: &egui::Painter, r: Rect, c: Color32, up: bool) {
-        let s = stroke(1.5, c);
-        let cx = center(r).x;
-        let tray_top = r.bottom() - r.height() * 0.30;
-        let tray_w = r.width() * 0.72;
-        let tray_h = r.height() * 0.26;
-        p.line_segment(
-            [
-                Pos2::new(cx - tray_w / 2.0, tray_top),
-                Pos2::new(cx - tray_w / 2.0, tray_top + tray_h),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx - tray_w / 2.0, tray_top + tray_h),
-                Pos2::new(cx + tray_w / 2.0, tray_top + tray_h),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx + tray_w / 2.0, tray_top + tray_h),
-                Pos2::new(cx + tray_w / 2.0, tray_top),
-            ],
-            s,
-        );
-        let shaft_top = r.top() + r.height() * (if up { 0.14 } else { 0.34 });
-        let shaft_bottom = r.top() + r.height() * (if up { 0.54 } else { 0.72 });
-        p.line_segment([Pos2::new(cx, shaft_top), Pos2::new(cx, shaft_bottom)], s);
-        let head = r.height() * 0.12;
-        if up {
-            p.line_segment(
-                [
-                    Pos2::new(cx - head, shaft_top + head),
-                    Pos2::new(cx, shaft_top),
-                ],
-                s,
-            );
-            p.line_segment(
-                [
-                    Pos2::new(cx + head, shaft_top + head),
-                    Pos2::new(cx, shaft_top),
-                ],
-                s,
-            );
-        } else {
-            p.line_segment(
-                [
-                    Pos2::new(cx - head, shaft_bottom - head),
-                    Pos2::new(cx, shaft_bottom),
-                ],
-                s,
-            );
-            p.line_segment(
-                [
-                    Pos2::new(cx + head, shaft_bottom - head),
-                    Pos2::new(cx, shaft_bottom),
-                ],
-                s,
-            );
-        }
-    }
-
-    pub fn refresh(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.6, c);
-        let cx = center(r);
-        let rad = r.height() * 0.38;
-        // Two clockwise arcs, each ending in an arrow head along its tangent.
-        for (from, to) in [(200.0_f32, 335.0_f32), (20.0, 155.0)] {
-            p.add(egui::Shape::line(arc_points(cx, rad, from, to), s));
-            let end = to.to_radians();
-            let tip = Pos2::new(cx.x + end.cos() * rad, cx.y + end.sin() * rad);
-            arrow_head(p, tip, to + 90.0, c, 1.6);
-        }
-    }
-
-    pub fn undo(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.7, c);
-        // Horizontal stroke into a clockwise quarter arc, arrowhead at the tip.
-        let tip = Pos2::new(
-            r.left() + r.width() * 0.08,
-            r.center().y - r.height() * 0.20,
-        );
-        let top = Pos2::new(r.center().x - r.width() * 0.02, tip.y);
-        p.line_segment([tip, top], s);
-        let rad = r.height() * 0.30;
-        let arc_center = Pos2::new(top.x, top.y + rad);
-        p.add(egui::Shape::line(
-            arc_points(arc_center, rad, -90.0, 15.0),
-            s,
-        ));
-        arrow_head(p, tip, 190.0, c, 1.7);
-    }
-
-    fn arrow_head(p: &egui::Painter, tip: Pos2, angle_deg: f32, c: Color32, radius: f32) {
-        let s = stroke(radius, c);
-        let a = angle_deg.to_radians();
-        let dir = Vec2::new(a.cos(), a.sin());
-        let side = Vec2::new(-dir.y, dir.x);
-        let left = tip - dir * radius * 2.6 + side * radius * 1.6;
-        let right = tip - dir * radius * 2.6 - side * radius * 1.6;
-        p.line_segment([left, tip], s);
-        p.line_segment([right, tip], s);
-    }
-
-    pub fn check(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(2.2, c);
-        let a = Pos2::new(r.left() + r.width() * 0.14, center(r).y + r.height() * 0.04);
-        let b = Pos2::new(
-            r.center().x - r.width() * 0.04,
-            r.bottom() - r.height() * 0.22,
-        );
-        let d = Pos2::new(r.right() - r.width() * 0.10, r.top() + r.height() * 0.18);
-        p.line_segment([a, b], s);
-        p.line_segment([b, d], s);
-    }
-
-    pub fn magnifier(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.6, c);
-        let rad = r.height() * 0.28;
-        let glass = Pos2::new(r.left() + r.width() * 0.38, r.top() + r.height() * 0.38);
-        p.circle_stroke(glass, rad, s);
-        let handle_out = Pos2::new(r.right() - r.width() * 0.12, r.bottom() - r.height() * 0.12);
-        p.line_segment([glass + Vec2::new(rad * 0.72, rad * 0.72), handle_out], s);
-    }
-
-    pub fn chevron_down(p: &egui::Painter, r: Rect, c: Color32) {
-        let tip = Pos2::new(center(r).x, r.bottom() - r.height() * 0.22);
-        let w = r.width() * 0.28;
-        let top = tip.y - r.height() * 0.38;
-        p.add(egui::Shape::convex_polygon(
-            vec![tip, Pos2::new(tip.x - w, top), Pos2::new(tip.x + w, top)],
-            c,
-            Stroke::NONE,
-        ));
-    }
-
-    pub fn chevron_up(p: &egui::Painter, r: Rect, c: Color32) {
-        let tip = Pos2::new(center(r).x, r.top() + r.height() * 0.22);
-        let w = r.width() * 0.28;
-        let bottom = tip.y + r.height() * 0.38;
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                tip,
-                Pos2::new(tip.x - w, bottom),
-                Pos2::new(tip.x + w, bottom),
-            ],
-            c,
-            Stroke::NONE,
-        ));
-    }
-
-    /// Funnel glyph for the source-filter flyout button.
-    pub fn filter(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.5, c);
-        let top = r.top() + r.height() * 0.22;
-        let left = r.left() + r.width() * 0.14;
-        let right = r.right() - r.width() * 0.14;
-        let cx = center(r).x;
-        let waist = r.top() + r.height() * 0.58;
-        p.line_segment([Pos2::new(left, top), Pos2::new(right, top)], s);
-        p.line_segment(
-            [
-                Pos2::new(left, top),
-                Pos2::new(cx - r.width() * 0.09, waist),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(right, top),
-                Pos2::new(cx + r.width() * 0.09, waist),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx - r.width() * 0.09, waist),
-                Pos2::new(cx - r.width() * 0.09, r.bottom() - r.height() * 0.14),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx + r.width() * 0.09, waist),
-                Pos2::new(cx + r.width() * 0.09, r.bottom() - r.height() * 0.26),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx - r.width() * 0.09, r.bottom() - r.height() * 0.14),
-                Pos2::new(cx + r.width() * 0.09, r.bottom() - r.height() * 0.26),
-            ],
-            s,
-        );
-    }
-
-    pub fn star(p: &egui::Painter, r: Rect, c: Color32, filled: bool) {
-        let cx = center(r);
-        let outer = r.height() * 0.48;
-        let inner = outer * 0.42;
-        let mut points = Vec::with_capacity(10);
-        for i in 0..10 {
-            let angle = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
-            let radius = if i % 2 == 0 { outer } else { inner };
-            points.push(Pos2::new(
-                cx.x + (angle.cos() as f32) * radius,
-                cx.y + (angle.sin() as f32) * radius,
-            ));
-        }
-        if filled {
-            p.add(egui::Shape::convex_polygon(points, c, Stroke::NONE));
-        } else {
-            p.add(egui::Shape::convex_polygon(
-                points,
-                Color32::TRANSPARENT,
-                stroke(1.3, c),
-            ));
-        }
-    }
-
-    /// The little green "space invader" glyph used on application chips.
-    pub fn invader(p: &egui::Painter, r: Rect, c: Color32) {
-        const PATTERN: [[bool; 11]; 8] = [
-            [
-                false, false, true, false, false, false, false, false, true, false, false,
-            ],
-            [
-                false, false, false, true, false, false, false, true, false, false, false,
-            ],
-            [
-                false, false, true, true, true, true, true, true, true, false, false,
-            ],
-            [
-                false, true, true, false, true, true, true, false, true, true, false,
-            ],
-            [
-                true, true, true, true, true, true, true, true, true, true, true,
-            ],
-            [
-                true, false, true, true, true, true, true, true, true, false, true,
-            ],
-            [
-                true, false, true, false, false, false, false, false, true, false, true,
-            ],
-            [
-                false, false, false, true, true, false, true, true, false, false, false,
-            ],
-        ];
-        let cell = (r.height() / 8.0).min(r.width() / 11.0);
-        let origin = Pos2::new(center(r).x - cell * 5.5, center(r).y - cell * 4.0);
-        for (y, row) in PATTERN.iter().enumerate() {
-            for (x, on) in row.iter().enumerate() {
-                if *on {
-                    p.rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(origin.x + x as f32 * cell, origin.y + y as f32 * cell),
-                            Vec2::splat(cell * 0.92),
-                        ),
-                        0.5,
-                        c,
-                    );
-                }
-            }
-        }
-    }
-
-    pub fn half_circle(p: &egui::Painter, r: Rect, c: Color32) {
-        let cx = center(r);
-        let rad = r.height() * 0.46;
-        // Outline plus filled right half: the usual contrast/theme symbol.
-        p.circle_stroke(cx, rad, stroke(1.4, c));
-        p.add(egui::Shape::convex_polygon(
-            arc_points(cx, rad, -90.0, 90.0),
-            c,
-            Stroke::NONE,
-        ));
-    }
-
-    pub fn info(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.4, c);
-        let cx = center(r);
-        p.circle_stroke(cx, r.height() * 0.42, s);
-        p.circle_filled(Pos2::new(cx.x, cx.y - r.height() * 0.20), 1.4, c);
-        p.line_segment(
-            [
-                Pos2::new(cx.x, cx.y - r.height() * 0.02),
-                Pos2::new(cx.x, cx.y + r.height() * 0.26),
-            ],
-            stroke(1.8, c),
-        );
-    }
-
-    pub fn minus(p: &egui::Painter, r: Rect, c: Color32) {
-        p.line_segment(
-            [
-                Pos2::new(center(r).x - r.width() * 0.24, center(r).y),
-                Pos2::new(center(r).x + r.width() * 0.24, center(r).y),
-            ],
-            stroke(1.5, c),
-        );
-    }
-
-    pub fn maximize(p: &egui::Painter, r: Rect, c: Color32) {
-        let inner = Rect::from_center_size(center(r), Vec2::splat(r.height() * 0.78));
-        p.rect_stroke(inner, 1.0, stroke(1.2, c), egui::StrokeKind::Inside);
-    }
-
-    pub fn restore(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.2, c);
-        let front = Rect::from_min_size(
-            Pos2::new(r.left() + r.width() * 0.10, r.top() + r.height() * 0.30),
-            Vec2::splat(r.height() * 0.60),
-        );
-        p.rect_stroke(front, 1.0, s, egui::StrokeKind::Inside);
-        // Only the part of the back window that sticks out behind the front one.
-        let offset = r.height() * 0.20;
-        p.add(egui::Shape::line(
-            vec![
-                Pos2::new(front.left() + offset, front.top() - 1.0),
-                Pos2::new(front.left() + offset, front.top() - offset),
-                Pos2::new(front.right() + offset, front.top() - offset),
-                Pos2::new(front.right() + offset, front.bottom() - offset),
-                Pos2::new(front.right() + 1.0, front.bottom() - offset),
-            ],
-            s,
-        ));
-    }
-
-    pub fn close_x(p: &egui::Painter, r: Rect, c: Color32) {
-        let s = stroke(1.5, c);
-        let arm = r.height() * 0.24;
-        let cx = center(r);
-        p.line_segment(
-            [
-                Pos2::new(cx.x - arm, cx.y - arm),
-                Pos2::new(cx.x + arm, cx.y + arm),
-            ],
-            s,
-        );
-        p.line_segment(
-            [
-                Pos2::new(cx.x + arm, cx.y - arm),
-                Pos2::new(cx.x - arm, cx.y + arm),
-            ],
-            s,
-        );
-    }
-}
+/// Paints one of `crate::icons`.
+type Icon = fn(&egui::Painter, Rect, Color32);
 
 // ---------------------------------------------------------------------------
 // App wrapper
@@ -1066,7 +494,6 @@ mod icons {
 
 pub struct OriginalInspectorApp {
     inner: InspectorApp,
-    assets: Assets,
     /// (metadata generation the text was built for, the footer chip text).
     known_settings_cache: (Option<u64>, String),
     /// Text the free-form value editor started from, keyed by setting id.
@@ -1131,7 +558,6 @@ impl OriginalInspectorApp {
         }
         Self {
             inner,
-            assets: Assets::load(&cc.egui_ctx),
             known_settings_cache: (None, String::new()),
             free_edit_original: None,
         }
@@ -1255,13 +681,11 @@ impl OriginalInspectorApp {
         let mut cursor = rect.left() + 16.0;
 
         // Application icon + product title.
-        if self.assets.logo.is_some() {
-            let size = Vec2::splat(30.0);
-            let logo_rect =
-                Rect::from_min_size(Pos2::new(cursor, rect.center().y - size.y / 2.0), size);
-            self.assets.draw(&self.assets.logo, ui, logo_rect, None);
-            cursor = logo_rect.right() + 12.0;
-        }
+        let size = Vec2::splat(30.0);
+        let logo_rect =
+            Rect::from_min_size(Pos2::new(cursor, rect.center().y - size.y / 2.0), size);
+        icons::logo(ui.painter(), logo_rect);
+        cursor = logo_rect.right() + 12.0;
         painter.text(
             Pos2::new(cursor, rect.center().y),
             Align2::LEFT_CENTER,
@@ -1307,8 +731,11 @@ impl OriginalInspectorApp {
             self.inner.profile_picker_open = false;
             self.inner.select_global_profile();
         }
-        self.assets
-            .draw(&self.assets.globe, ui, shrink_rect(globe_rect, 7.0), None);
+        icons::globe(
+            ui.painter(),
+            shrink_rect(globe_rect, 7.0),
+            GLOBAL_PROFILE_BLUE,
+        );
 
         self.profile_picker(ui, combo_rect, rect);
 
@@ -1321,16 +748,15 @@ impl OriginalInspectorApp {
         )
         .clicked()
         {
-            self.inner.new_application.clear();
+            self.inner.new_application = NewApplication::default();
             self.inner.new_find_file.clear();
             self.inner.add_application_open = true;
             self.inner.dialog_focus_requested = true;
         }
-        self.assets.draw(
-            &self.assets.person,
-            ui,
-            shrink_rect(person_rect, 6.0),
-            Some(theme.titlebar_text),
+        icons::person(
+            ui.painter(),
+            shrink_rect(person_rect, 7.0),
+            theme.titlebar_text,
         );
 
         // Right cluster: theme toggle, info, window controls.
@@ -1677,7 +1103,6 @@ impl OriginalInspectorApp {
                             let (row_resp, star_clicked) = picker_row(
                                 ui,
                                 &theme,
-                                &self.assets,
                                 entry,
                                 row_h - 2.0,
                                 is_selected,
@@ -2370,7 +1795,7 @@ impl OriginalInspectorApp {
             theme.green,
         );
         if add_resp.clicked() {
-            self.inner.new_application.clear();
+            self.inner.new_application = NewApplication::default();
             self.inner.new_find_file.clear();
             self.inner.add_application_open = true;
             self.inner.dialog_focus_requested = true;
@@ -3245,7 +2670,7 @@ impl OriginalInspectorApp {
         let header_h = density.header_height();
         let gap = ui.spacing().item_spacing.y;
         let description_h = if has_description {
-            DESCRIPTION_GAP + DESCRIPTION_HEIGHT + gap * 2.0
+            DESCRIPTION_GAP + self.description_height() + gap * 2.0
         } else {
             0.0
         };
@@ -3360,7 +2785,7 @@ impl OriginalInspectorApp {
                 Pos2::new(rect.left() + 14.0, rect.center().y),
                 Vec2::splat(15.0),
             );
-            icons::star(ui.painter(), star_rect, theme.green, true);
+            icons::star(ui.painter(), star_rect, theme.green);
         }
         let text_x = if is_favorites { 28.0 } else { 14.0 };
         let font = FontId::new(12.5, egui::FontFamily::Name("Bold".into()));
@@ -3613,18 +3038,13 @@ impl OriginalInspectorApp {
         // predefined value, person for a user value, globe for an inherited one,
         // dim gear when the setting is not assigned in this profile.
         let icon_rect = Rect::from_center_size(Pos2::new(x + 9.0, cy), Vec2::splat(18.0));
-        let (icon, tint) = match row_state {
-            RowState::UserDefined => (&self.assets.person, Some(theme.text_strong)),
-            RowState::Nvidia => (&self.assets.predefined, None),
-            RowState::Global => (&self.assets.globe, None),
-            RowState::NotAssigned => (&self.assets.gear, Some(theme.text_dim)),
+        let (icon, color): (Icon, _) = match row_state {
+            RowState::UserDefined => (icons::person, theme.text_strong),
+            RowState::Nvidia => (icons::chip, theme.green),
+            RowState::Global => (icons::globe, GLOBAL_PROFILE_BLUE),
+            RowState::NotAssigned => (icons::gear, theme.text_dim),
         };
-        let icon_draw_rect = if matches!(row_state, RowState::Nvidia) {
-            shrink_rect(icon_rect, 1.0)
-        } else {
-            icon_rect
-        };
-        self.assets.draw(icon, ui, icon_draw_rect, tint);
+        icon(ui.painter(), shrink_rect(icon_rect, 0.5), color);
         ui.interact(icon_rect, Id::unique(("row-state", id)), Sense::hover())
             .on_hover_text(row_state.tooltip());
         x += 26.0;
@@ -3649,7 +3069,6 @@ impl OriginalInspectorApp {
             } else {
                 theme.text_dim
             },
-            true,
         );
         if star_resp.clicked() {
             self.inner.settings.set_favorite(id, !favorite);
@@ -3792,6 +3211,13 @@ impl OriginalInspectorApp {
                 "Nothing to reset"
             });
         } else {
+            // One click selects the row and opens its list.
+            let in_value = resp
+                .interact_pointer_pos()
+                .is_some_and(|pos| value_rect.x_range().contains(pos.x));
+            if resp.clicked() && in_value && !candidates.is_empty() && !unsupported {
+                self.inner.value_menu = Some(ValueMenu::new(id));
+            }
             let value_text = value_display_text(
                 &candidates,
                 display_value.as_ref(),
@@ -3899,14 +3325,14 @@ impl OriginalInspectorApp {
                 theme.text_dim,
             );
             self.inner.edit_text.remove(&id);
-            self.inner.value_combo_open = None;
+            self.inner.value_menu = None;
             return;
         }
         if !candidates.is_empty() {
             // Upstream renders this cell as an *editable* combo box
             // (`SearchableComboBox IsEditable="True"`), so a raw value such as
             // `0x00000001` can always be typed even when predefined names exist.
-            // The text part is a real text field; only the chevron opens the list.
+            // The text part is a real text field; a click anywhere also opens the list.
             let fallback_text = current
                 .as_ref()
                 .map(SettingValue::compact)
@@ -3989,25 +3415,35 @@ impl OriginalInspectorApp {
                 egui::StrokeKind::Inside,
             );
 
-            let mut open = self.inner.value_combo_open == Some(id);
+            let mut menu = self.inner.value_menu.take().filter(|menu| menu.id == id);
             let chev_resp = ui
                 .interact(chev_rect, Id::unique(("value-combo", id)), Sense::click())
                 .on_hover_text("Show predefined values");
             icons::chevron_down(
                 &ui.painter_at(chev_rect),
                 Rect::from_center_size(chev_rect.center(), Vec2::splat(16.0)),
-                if ui.rect_contains_pointer(chev_rect) || open {
+                if ui.rect_contains_pointer(chev_rect) || menu.is_some() {
                     theme.text_strong
                 } else {
                     theme.text_dim
                 },
             );
-            if chev_resp.clicked() {
-                open = !open;
-            }
-            // Keyboard parity with a real combo box.
-            if focused && ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) {
-                open = true;
+            let (arrow_down, enter) = ui.input(|input| {
+                (
+                    input.key_pressed(egui::Key::ArrowDown),
+                    input.key_pressed(egui::Key::Enter),
+                )
+            });
+            if chev_resp.clicked() && menu.is_some() {
+                menu = None;
+            } else if menu.is_none() {
+                let wanted = chev_resp.clicked() || resp.clicked() || (focused && arrow_down);
+                menu = wanted.then(|| ValueMenu::new(id));
+            } else if let Some(menu) = &mut menu
+                && menu.is_new
+            {
+                // Opened by a click on the row before it had this field: typing works at once.
+                resp.request_focus();
             }
 
             if !valid {
@@ -4015,43 +3451,29 @@ impl OriginalInspectorApp {
             }
 
             let mut chosen: Option<SettingValue> = None;
-            if open
-                && let Some(area_rect) = dropdown(
-                    ui,
-                    Id::unique(("value-combo-popup", id)),
-                    rect,
-                    rect.width().max(240.0),
-                    &theme,
-                    |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height(380.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                for option in candidates {
-                                    let is_current = Some(option.key()) == current_key.as_deref();
-                                    if popup_row(ui, &theme, &option.display_text, is_current, 26.0)
-                                        .clicked()
-                                        && let Some(value) = option.to_setting_value(ty)
-                                    {
-                                        chosen = Some(value);
-                                    }
-                                }
-                            });
-                    },
-                )
-                && dropdown_should_close(ui.ctx(), area_rect, rect)
-            {
-                open = false;
+            if let Some(open_menu) = &mut menu {
+                let labels: Vec<&str> = candidates
+                    .iter()
+                    .map(|option| option.display_text.as_str())
+                    .collect();
+                let current = candidates
+                    .iter()
+                    .position(|option| Some(option.key()) == current_key.as_deref());
+                let mut result = show_value_menu(ui, rect, &theme, open_menu, &labels, current);
+                if focused && enter && typed.trim() == canonical.trim() {
+                    result.chosen = result.chosen.or(open_menu.pick);
+                }
+                chosen = result
+                    .chosen
+                    .and_then(|index| candidates[index].to_setting_value(ty));
+                if result.close || chosen.is_some() {
+                    menu = None;
+                }
             }
-            self.inner.value_combo_open = if open && chosen.is_none() {
-                Some(id)
-            } else {
-                None
-            };
+            self.inner.value_menu = menu;
 
             if let Some(value) = chosen {
                 self.inner.stage_value(id, value);
-                self.inner.value_combo_open = None;
                 self.inner.edit_text.remove(&id);
             } else {
                 // Explicit keys while the field owns the keyboard; clicking
@@ -4213,26 +3635,37 @@ impl OriginalInspectorApp {
     // Description panel
     // ------------------------------------------------------------------
 
+    fn description_height(&self) -> f32 {
+        if self.inner.profile_prefs.description_collapsed() {
+            DESCRIPTION_HEADER
+        } else {
+            DESCRIPTION_HEIGHT
+        }
+    }
+
     fn description_pane(&mut self, ui: &mut Ui, text: String) {
         let theme = self.theme();
+        let collapsed = self.inner.profile_prefs.description_collapsed();
         ui.add_space(DESCRIPTION_GAP);
         let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width() - 24.0, DESCRIPTION_HEIGHT),
+            Vec2::new(ui.available_width() - 24.0, self.description_height()),
             Sense::hover(),
         );
         let rect = rect.translate(Vec2::new(12.0, 0.0));
         let painter = &ui.painter_at(rect.expand(2.0));
         painter.rect_filled(rect, 8.0, theme.panel_bg);
 
-        ui.painter().text(
-            Pos2::new(rect.left() + 16.0, rect.top() + 10.0),
-            Align2::LEFT_TOP,
-            "DESCRIPTION",
-            FontId::new(11.0, egui::FontFamily::Name("Bold".into())),
-            theme.green,
-        );
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), DESCRIPTION_HEADER));
+        if description_header(ui, header, &theme, collapsed) {
+            self.inner
+                .profile_prefs
+                .set_description_collapsed(!collapsed);
+        }
+        if collapsed {
+            return;
+        }
         let body_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 16.0, rect.top() + 30.0),
+            Pos2::new(rect.left() + 16.0, header.bottom() + 1.0),
             Pos2::new(rect.right() - 16.0, rect.bottom() - 10.0),
         );
         // Manual layout: a child Ui keeps the description out of the parent's
@@ -4697,6 +4130,8 @@ const COLUMN_PADDING: f32 = 12.0;
 
 /// Description pane height (fits three lines) and the extra space above it.
 const DESCRIPTION_HEIGHT: f32 = 100.0;
+/// What stays visible when the box is collapsed.
+const DESCRIPTION_HEADER: f32 = 29.0;
 const DESCRIPTION_GAP: f32 = 2.0;
 
 /// Size of the draggable window corners. Bigger than the edge strip so the
@@ -4851,6 +4286,156 @@ fn dropdown_on<R>(
     Some(response.response.rect)
 }
 
+/// The open list of a setting's values.
+#[derive(Debug)]
+pub(crate) struct ValueMenu {
+    id: u32,
+    is_new: bool,
+    /// Entry chosen with the wheel or the arrow keys. A click anywhere in the list takes it, as
+    /// long as the pointer has not been moved to another entry.
+    pick: Option<usize>,
+    pointer_at_pick: Option<Pos2>,
+    /// Part of a wheel step, from touchpads and wheels that report less than one.
+    wheel: f32,
+}
+
+impl ValueMenu {
+    fn new(id: u32) -> Self {
+        Self {
+            id,
+            is_new: true,
+            pick: None,
+            pointer_at_pick: None,
+            wheel: 0.0,
+        }
+    }
+
+    /// Entries to move down because of new wheel movement; negative for up.
+    fn wheel_steps(&mut self, ctx: &egui::Context) -> isize {
+        const ENTRY_HEIGHT: f32 = MENU_ROW_HEIGHT;
+        let moved: f32 = ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                        ..
+                    } if !modifiers.command => Some(match unit {
+                        egui::MouseWheelUnit::Point => delta.y / ENTRY_HEIGHT,
+                        egui::MouseWheelUnit::Line => delta.y,
+                        egui::MouseWheelUnit::Page => delta.y * MENU_HEIGHT / ENTRY_HEIGHT,
+                    }),
+                    _ => None,
+                })
+                .sum()
+        });
+        self.wheel -= moved;
+        let steps = self.wheel.trunc();
+        self.wheel -= steps;
+        steps as isize
+    }
+}
+
+const MENU_ROW_HEIGHT: f32 = 26.0;
+const MENU_HEIGHT: f32 = 380.0;
+
+struct MenuResult {
+    chosen: Option<usize>,
+    close: bool,
+}
+
+fn show_value_menu(
+    ui: &mut Ui,
+    anchor: Rect,
+    theme: &NpiTheme,
+    menu: &mut ValueMenu,
+    labels: &[&str],
+    current: Option<usize>,
+) -> MenuResult {
+    /// The hand moves a little while it turns the wheel and clicks.
+    const STEADY: f32 = 12.0;
+    let ctx = ui.ctx().clone();
+    let popup_id = Id::unique(("value-combo-popup", menu.id));
+    let pointer = ctx.pointer_latest_pos();
+    // Where the list was in the last frame. There is none yet when it has just been opened.
+    let area = ctx.memory(|memory| memory.area_rect(popup_id));
+    let pointer_inside = !menu.is_new
+        && area.is_some_and(|area| pointer.is_some_and(|pointer| area.contains(pointer)));
+
+    let mut steps = if pointer_inside {
+        menu.wheel_steps(&ctx)
+    } else {
+        0
+    };
+    if !menu.is_new {
+        ctx.input(|input| {
+            steps += isize::from(input.key_pressed(egui::Key::ArrowDown));
+            steps -= isize::from(input.key_pressed(egui::Key::ArrowUp));
+        });
+    }
+    if let (Some(pointer), Some(before)) = (pointer, menu.pointer_at_pick)
+        && pointer.distance(before) > STEADY
+    {
+        menu.pick = None;
+        menu.pointer_at_pick = None;
+    }
+    if steps != 0 {
+        let last = labels.len() as isize - 1;
+        let start = menu.pick.or(current).map_or(-1, |index| index as isize);
+        menu.pick = Some((start + steps).clamp(0, last) as usize);
+        menu.pointer_at_pick = pointer;
+    }
+
+    let row_pitch = MENU_ROW_HEIGHT + ui.spacing().item_spacing.y;
+    let needed = (labels.len() as f32 * row_pitch).min(MENU_HEIGHT) + 20.0;
+    let window = ctx.content_rect();
+    let (above, below) = (
+        anchor.top() - window.top(),
+        window.bottom() - anchor.bottom(),
+    );
+    let side = if below < needed && above > below {
+        PopupSide::Above
+    } else {
+        PopupSide::Below
+    };
+    let width = anchor.width().max(240.0);
+    let mut chosen = None;
+    let area = dropdown_on(ui, popup_id, anchor, width, theme, side, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(MENU_HEIGHT)
+            .auto_shrink([false, true])
+            // The wheel moves the pick, and the list follows it.
+            .scroll_source(egui::containers::scroll_area::ScrollSource {
+                mouse_wheel: false,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                for (index, label) in labels.iter().enumerate() {
+                    let is_current = current == Some(index);
+                    let lit = menu.pick.map(|pick| pick == index);
+                    let width = ui.available_width();
+                    let row =
+                        popup_row_lit(ui, theme, label, is_current, width, MENU_ROW_HEIGHT, lit);
+                    if row.clicked() {
+                        chosen = Some(menu.pick.unwrap_or(index));
+                    }
+                    let still = egui::style::ScrollAnimation::none();
+                    if menu.is_new && is_current {
+                        ui.scroll_to_rect_animation(row.rect, Some(egui::Align::Center), still);
+                    } else if steps != 0 && menu.pick == Some(index) {
+                        ui.scroll_to_rect_animation(row.rect, None, still);
+                    }
+                }
+            });
+    });
+    let close = !menu.is_new && area.is_some_and(|area| dropdown_should_close(&ctx, area, anchor));
+    menu.is_new = false;
+    MenuResult { chosen, close }
+}
+
 fn dropdown_should_close(ctx: &egui::Context, area_rect: Rect, anchor_rect: Rect) -> bool {
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         return true;
@@ -4863,6 +4448,43 @@ fn dropdown_should_close(ctx: &egui::Context, area_rect: Rect, anchor_rect: Rect
         return true;
     }
     false
+}
+
+/// Title of the description box. The whole line collapses or opens it; returns whether it was
+/// clicked.
+fn description_header(ui: &mut Ui, rect: Rect, theme: &NpiTheme, collapsed: bool) -> bool {
+    let resp = ui.interact(rect, Id::unique("description-header"), Sense::click());
+    let hovered = ui.rect_contains_pointer(rect);
+    ui.painter().text(
+        Pos2::new(rect.left() + 16.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "DESCRIPTION",
+        FontId::new(11.0, egui::FontFamily::Name("Bold".into())),
+        theme.green,
+    );
+    let arrow_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 20.0, rect.center().y),
+        Vec2::splat(13.0),
+    );
+    let color = if hovered {
+        theme.text_strong
+    } else {
+        theme.text_dim
+    };
+    // The arrow points to where the edge of the box will go.
+    if collapsed {
+        icons::chevron_up(ui.painter(), arrow_rect, color);
+    } else {
+        icons::chevron_down(ui.painter(), arrow_rect, color);
+    }
+    let clicked = resp.clicked();
+    resp.on_hover_text(if collapsed {
+        "Show the description"
+    } else {
+        "Collapse the description"
+    })
+    .on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked
 }
 
 /// Clickable favorite star of a profile; returns whether it was clicked. With
@@ -4885,7 +4507,7 @@ fn favorite_star(
         } else {
             theme.text_dim
         };
-        icons::star(ui.painter(), shrink_rect(rect, 4.0), color, true);
+        icons::star(ui.painter(), shrink_rect(rect, 4.0), color);
     }
     let clicked = resp.clicked();
     resp.on_hover_text(if favorite {
@@ -4927,7 +4549,6 @@ fn installed_games_note(ui: &mut Ui, theme: &NpiTheme, games: &GameLibrary, noth
 fn picker_row(
     ui: &mut Ui,
     theme: &NpiTheme,
-    assets: &Assets,
     entry: &PickerEntry,
     height: f32,
     selected: bool,
@@ -4947,16 +4568,16 @@ fn picker_row(
         ui.painter().rect_filled(rect, 4.0, fill);
     }
     // Upstream tags every entry with its profile kind.
-    let (icon, tint) = match entry.kind {
-        ProfileKind::Global => (&assets.globe, None),
-        ProfileKind::User => (&assets.person, Some(theme.text_strong)),
-        ProfileKind::Predefined => (&assets.predefined, None),
+    let (icon, color): (Icon, _) = match entry.kind {
+        ProfileKind::Global => (icons::globe, GLOBAL_PROFILE_BLUE),
+        ProfileKind::User => (icons::person, theme.text_strong),
+        ProfileKind::Predefined => (icons::chip, theme.green),
     };
     let icon_rect = Rect::from_center_size(
         Pos2::new(rect.left() + 14.0, rect.center().y),
         Vec2::splat(15.0),
     );
-    assets.draw(icon, ui, icon_rect, tint);
+    icon(ui.painter(), icon_rect, color);
     let (family, color) = if selected {
         (egui::FontFamily::Name("Bold".into()), theme.green)
     } else {
@@ -5025,11 +4646,25 @@ fn popup_row_sized(
     width: f32,
     height: f32,
 ) -> egui::Response {
+    popup_row_lit(ui, theme, text, selected, width, height, None)
+}
+
+/// With `lit`, the caller decides about the highlight instead of the pointer.
+fn popup_row_lit(
+    ui: &mut Ui,
+    theme: &NpiTheme,
+    text: &str,
+    selected: bool,
+    width: f32,
+    height: f32,
+    lit: Option<bool>,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let hovered = ui.rect_contains_pointer(rect);
+    let hovered = lit.unwrap_or_else(|| ui.rect_contains_pointer(rect));
     if hovered {
-        ui.painter().rect_filled(rect, 4.0, theme.row_hover);
-    } else if selected {
+        let fill = theme.green.gamma_multiply(0.22);
+        ui.painter().rect_filled(rect, 4.0, fill);
+    } else if selected && lit.is_none() {
         ui.painter().rect_filled(rect, 4.0, theme.panel_bg);
     }
     let font = if selected {
@@ -5097,7 +4732,7 @@ fn menu_separator(ui: &mut Ui, theme: &NpiTheme) {
 #[allow(clippy::too_many_arguments)]
 fn toolbar_button(
     ui: &mut Ui,
-    icon: fn(&egui::Painter, Rect, Color32),
+    icon: Icon,
     label: &str,
     tooltip: &str,
     enabled: bool,
@@ -5470,7 +5105,7 @@ impl OriginalInspectorApp {
         add_application_dialog(self, ctx);
         bit_editor_dialog(self, ctx);
         confirmation_dialogs(&mut self.inner, ctx);
-        about_dialog(&mut self.inner, ctx, &self.assets);
+        about_dialog(&mut self.inner, ctx);
     }
 }
 
@@ -5573,18 +5208,19 @@ fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
     .frame(dialog_frame(&theme))
     .open(&mut open)
     .show(ctx, |ui| {
-        ui.label("Enter the executable filename (e.g. game.exe), relative path or UWP ID.");
+        ui.set_width(440.0);
+        ui.label("Enter a file name such as game.exe, a path or a UWP ID, or choose the program.");
         ui.add_space(6.0);
         let field = ui.add(
-            egui::TextEdit::singleline(&mut app.inner.new_application)
-                .desired_width(320.0)
+            egui::TextEdit::singleline(&mut app.inner.new_application.text)
+                .desired_width(f32::INFINITY)
                 .hint_text("Application"),
         );
         // Enter submits like the Add button — including its non-empty guard,
         // so an empty application name can never be applied from the keyboard.
         if field.lost_focus()
             && ui.input(|input| input.key_pressed(egui::Key::Enter))
-            && !app.inner.new_application.trim().is_empty()
+            && !app.inner.new_application.text.trim().is_empty()
         {
             submitted = true;
         }
@@ -5592,22 +5228,24 @@ fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
             field.request_focus();
             app.inner.dialog_focus_requested = false;
         }
-        ui.horizontal(|ui| {
-            if ui.button("Browse…").clicked() {
-                browse = true;
-            }
-        });
-        ui.label(egui::RichText::new("Optional fileInFolder hint:").size(12.0));
+        app.inner.new_application.follow_text();
+        if ui.button("Browse…").clicked() {
+            browse = true;
+        }
+        ui.add_space(6.0);
+        application_scope(ui, &theme, &mut app.inner.new_application);
+        ui.add_space(6.0);
+        ui.label("Only if this file is in the same folder (optional):");
         ui.add(
             egui::TextEdit::singleline(&mut app.inner.new_find_file)
-                .desired_width(320.0)
-                .hint_text("Optional"),
+                .desired_width(f32::INFINITY)
+                .hint_text("File name, for programs with a common name"),
         );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             submitted |= ui
                 .add_enabled(
-                    !app.inner.new_application.trim().is_empty(),
+                    !app.inner.new_application.text.trim().is_empty(),
                     egui::Button::new(
                         egui::RichText::new("Add")
                             .text_style(TextStyle::Name("Bold".into()))
@@ -5624,32 +5262,49 @@ fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
     }
     if browse
         && let Some(path) = rfd::FileDialog::new()
-            .add_filter("Executable", &["exe"])
+            .add_filter("Programs", &["exe"])
+            .add_filter("All files", &["*"])
             .pick_file()
     {
-        // Upstream expects an exe name or UWP ID, not a full path — reduce
-        // the browse result to its filename and offer the directory as the
-        // fileInFolder hint when the user left that empty.
-        if let Some(file_name) = path.file_name().and_then(|name| name.to_str()) {
-            app.inner.new_application = file_name.to_owned();
-            if app.inner.new_find_file.trim().is_empty()
-                && let Some(parent) = path.parent().and_then(|dir| dir.to_str())
-                && !parent.is_empty()
-            {
-                app.inner.new_find_file = parent.to_owned();
-            }
-        } else {
-            app.inner.new_application = path.display().to_string();
-        }
+        app.inner.new_application.choose(&path);
     }
     if submitted {
-        let name_and_find = app.inner.new_application.trim().to_owned();
+        let name_and_find = app.inner.new_application.text.trim().to_owned();
         let find_file = app.inner.new_find_file.trim().to_owned();
         app.inner
             .add_application_dialog_confirm(name_and_find, find_file);
         open = false;
     }
     app.inner.add_application_open = open && !submitted;
+}
+
+/// Whether the driver applies the profile to one program or to all with the same name.
+fn application_scope(ui: &mut Ui, theme: &NpiTheme, application: &mut NewApplication) {
+    let by_path = application.is_path();
+    let path = application.path.clone();
+    let (name, path_label) = match &path {
+        Some(path) => (
+            format!("By file name: {} in any folder", file_name(path)),
+            format!("By full path: only {path}"),
+        ),
+        None => (
+            "By file name: in any folder".to_owned(),
+            "By full path: only one file, use Browse…".to_owned(),
+        ),
+    };
+    let width = ui.available_width();
+    if menu_item_selected(ui, theme, &name, !by_path, width)
+        && let Some(path) = &path
+    {
+        application.text = file_name(path).to_owned();
+    }
+    ui.add_enabled_ui(path.is_some(), |ui| {
+        if menu_item_selected(ui, theme, &path_label, by_path, width)
+            && let Some(path) = path
+        {
+            application.text = path;
+        }
+    });
 }
 
 #[allow(clippy::needless_pass_by_ref_mut)]
@@ -6084,7 +5739,12 @@ fn dialog_buttons(ui: &mut Ui, theme: &NpiTheme, result: &mut Option<bool>) {
     });
 }
 
-fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context, assets: &Assets) {
+/// A web address as people write it.
+fn without_scheme(url: &str) -> &str {
+    url.trim_start_matches("https://")
+}
+
+fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context) {
     if !app.about_open {
         return;
     }
@@ -6109,19 +5769,25 @@ fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context, assets: &Assets) {
             .max_height(max_height)
             .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if let Some(logo) = &assets.logo {
-                    ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(36.0)));
-                }
+                let (logo, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                icons::logo(ui.painter(), logo);
+                ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("nvoxide").text_style(TextStyle::Name(
                         "Bold".into(),
                     )));
-                    ui.weak(concat!("A Rust rewrite of Nvidia Profile Inspector — Version ", env!("CARGO_PKG_VERSION")));
+                    ui.label(concat!("Version ", env!("CARGO_PKG_VERSION"), " by aufkrawall"));
+                    ui.weak("A Rust rewrite of Nvidia Profile Inspector, free under the MIT license");
                 });
             });
-            ui.separator();
-            ui.weak("Based on the original NVIDIA Profile Inspector by Orbmu2k:");
-            ui.hyperlink_to("Original project / releases", RELEASES_URL_ABOUT);
+            ui.horizontal(|ui| {
+                ui.label("nvoxide on GitHub:");
+                ui.hyperlink_to(without_scheme(REPOSITORY), REPOSITORY);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Based on the original by Orbmu2k:");
+                ui.hyperlink_to(without_scheme(ORIGINAL_REPOSITORY), ORIGINAL_REPOSITORY);
+            });
             ui.separator();
             ui.label(
                 egui::RichText::new("APPEARANCE")
@@ -6181,6 +5847,7 @@ fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context, assets: &Assets) {
                 ("Ctrl+F", "Focus the search field"),
                 ("Ctrl+S", "Apply staged changes"),
                 ("Ctrl+R", "Rescan profiles"),
+                ("Ctrl+D", "Add the open profile to the favorites or remove it"),
                 ("Ctrl+Alt+D", "Toggle developer mode"),
                 ("Esc", "Clear the search field"),
             ] {
@@ -6383,6 +6050,159 @@ mod ui_tests {
                 Density::Modern.row_height()
             );
         }
+    }
+
+    /// An open value list with ten entries, of which the third is the current one.
+    struct MenuTest {
+        ctx: egui::Context,
+        menu: ValueMenu,
+        chosen: Option<usize>,
+        close: bool,
+    }
+
+    const MENU_ANCHOR: Rect = Rect::from_min_max(Pos2::new(100.0, 40.0), Pos2::new(400.0, 70.0));
+
+    impl MenuTest {
+        fn open() -> Self {
+            let mut test = Self {
+                ctx: egui::Context::default(),
+                menu: ValueMenu::new(7),
+                chosen: None,
+                close: false,
+            };
+            test.frame(Vec::new());
+            test.frame(Vec::new());
+            test
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 700.0))),
+                events,
+                ..Default::default()
+            };
+            let theme = NpiTheme::by_name("DarkTheme.xaml");
+            let labels = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+            let Self { ctx, menu, .. } = self;
+            let mut result = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                result = Some(show_value_menu(
+                    ui,
+                    MENU_ANCHOR,
+                    &theme,
+                    menu,
+                    &labels,
+                    Some(2),
+                ));
+            });
+            output.textures_delta.clear();
+            let result = result.expect("shown");
+            self.chosen = result.chosen;
+            self.close = result.close;
+        }
+
+        /// Middle of an entry.
+        fn entry(index: usize) -> Pos2 {
+            let spacing = egui::Style::default().spacing.item_spacing.y;
+            let top = MENU_ANCHOR.bottom() + 4.0 + 7.0;
+            let pitch = MENU_ROW_HEIGHT + spacing;
+            Pos2::new(200.0, top + pitch * index as f32 + MENU_ROW_HEIGHT / 2.0)
+        }
+
+        fn point(&mut self, pos: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(Vec::new());
+        }
+
+        fn wheel(&mut self, unit: egui::MouseWheelUnit, y: f32) {
+            self.frame(vec![egui::Event::MouseWheel {
+                unit,
+                delta: Vec2::new(0.0, y),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        fn click(&mut self, pos: Pos2) -> Option<usize> {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            self.chosen
+        }
+    }
+
+    #[test]
+    fn the_wheel_moves_the_pick_and_a_click_anywhere_in_the_list_takes_it() {
+        use egui::MouseWheelUnit::{Line, Point};
+        let mut test = MenuTest::open();
+        let pointer = MenuTest::entry(8);
+        test.point(pointer);
+        test.wheel(Line, -1.0);
+        assert_eq!(test.menu.pick, Some(3), "one below the current value");
+        test.wheel(Line, -2.0);
+        test.wheel(Line, 1.0);
+        assert_eq!(test.menu.pick, Some(4));
+        // A touchpad reports many small movements.
+        for _ in 0..4 {
+            test.wheel(Point, -MENU_ROW_HEIGHT / 4.0);
+        }
+        assert_eq!(test.menu.pick, Some(5));
+        test.wheel(Line, -99.0);
+        assert_eq!(test.menu.pick, Some(9), "stops at the end");
+        test.wheel(Line, 1.0);
+        // The hand is not perfectly steady.
+        let pointer = pointer + Vec2::new(3.0, -4.0);
+        test.point(pointer);
+        assert_eq!(test.click(pointer), Some(8));
+    }
+
+    #[test]
+    fn moving_to_another_entry_takes_that_one() {
+        let mut test = MenuTest::open();
+        test.point(MenuTest::entry(8));
+        test.wheel(egui::MouseWheelUnit::Line, -1.0);
+        test.point(MenuTest::entry(1));
+        assert_eq!(test.menu.pick, None);
+        assert_eq!(test.click(MenuTest::entry(1)), Some(1));
+    }
+
+    #[test]
+    fn outside_the_list_the_wheel_does_nothing_and_a_click_closes_it() {
+        let mut test = MenuTest::open();
+        let outside = Pos2::new(700.0, 600.0);
+        test.point(outside);
+        test.wheel(egui::MouseWheelUnit::Line, -1.0);
+        assert_eq!(test.menu.pick, None);
+        assert_eq!(test.click(outside), None);
+        assert!(test.close);
+    }
+
+    #[test]
+    fn a_new_application_can_be_a_name_or_a_path() {
+        let game = r"C:\Games\Doom\doom.exe";
+        let mut application = NewApplication::default();
+        application.choose(std::path::Path::new(game));
+        assert_eq!(application.text, "doom.exe");
+        application.follow_text();
+        assert_eq!(application.path.as_deref(), Some(game));
+
+        // Typed or pasted.
+        application.text = format!(r#" "{game}" "#);
+        application.follow_text();
+        assert!(application.is_path());
+        assert_eq!(application.path.as_deref(), Some(game));
+
+        // The path does not belong to another name.
+        application.text = "quake.exe".into();
+        application.follow_text();
+        assert!(!application.is_path());
+        assert_eq!(application.path, None);
     }
 
     #[test]
@@ -6618,13 +6438,6 @@ mod ui_tests {
     fn click_picker_row(kind: ProfileKind, x: f32) -> (bool, bool) {
         let ctx = egui::Context::default();
         ctx.all_styles_mut(|style| style.spacing.item_spacing = Vec2::ZERO);
-        let assets = Assets {
-            logo: None,
-            predefined: None,
-            globe: None,
-            person: None,
-            gear: None,
-        };
         let theme = NpiTheme::by_name("DarkTheme.xaml");
         let entry = PickerEntry {
             name: "Doom".into(),
@@ -6654,17 +6467,8 @@ mod ui_tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                let (row, star) = picker_row(
-                    ui,
-                    &theme,
-                    &assets,
-                    &entry,
-                    26.0,
-                    false,
-                    false,
-                    false,
-                    Some("Steam"),
-                );
+                let (row, star) =
+                    picker_row(ui, &theme, &entry, 26.0, false, false, false, Some("Steam"));
                 result.0 |= row.clicked();
                 result.1 |= star;
             });

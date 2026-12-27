@@ -12,10 +12,6 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/CustomSettingNames.xml");
     println!("cargo:rerun-if-changed=assets/Reference.xml");
     println!("cargo:rerun-if-changed=assets/nvoxide.png");
-    println!("cargo:rerun-if-changed=assets/icon_predefined.png");
-    println!("cargo:rerun-if-changed=assets/icon_globe.png");
-    println!("cargo:rerun-if-changed=assets/icon_person.png");
-    println!("cargo:rerun-if-changed=assets/icon_gear.png");
     println!("cargo:rerun-if-changed=src/app.rs");
     println!("cargo:rerun-if-changed=src/original_ui.rs");
 
@@ -25,16 +21,10 @@ fn main() {
     );
     let reference = embed_or_empty("assets/Reference.xml", "EMBEDDED_REFERENCE");
     let logo = embed_or_empty("assets/nvoxide.png", "EMBEDDED_APP_ICON_PNG");
-    let icon_predefined =
-        embed_or_empty("assets/icon_predefined.png", "EMBEDDED_ICON_PREDEFINED_PNG");
-    let icon_globe = embed_or_empty("assets/icon_globe.png", "EMBEDDED_ICON_GLOBE_PNG");
-    let icon_person = embed_or_empty("assets/icon_person.png", "EMBEDDED_ICON_PERSON_PNG");
-    let icon_gear = embed_or_empty("assets/icon_gear.png", "EMBEDDED_ICON_GEAR_PNG");
 
     let out_dir = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     let destination = Path::new(&out_dir).join("embedded_assets.rs");
-    let generated =
-        format!("{custom}{reference}{logo}{icon_predefined}{icon_globe}{icon_person}{icon_gear}");
+    let generated = format!("{custom}{reference}{logo}");
     if std::fs::write(&destination, generated).is_err() {
         panic!("failed to write {}", destination.display());
     }

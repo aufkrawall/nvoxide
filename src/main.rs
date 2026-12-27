@@ -18,6 +18,7 @@ pub mod drs_util;
 mod elevation;
 mod file_assoc;
 mod games;
+mod icons;
 #[cfg(test)]
 mod integration_tests;
 mod meta;
@@ -140,12 +141,14 @@ fn main() -> ExitCode {
 
     let payload_receiver = match single_instance::startup_role() {
         Ok(receiver) => receiver,
+        // The mock driver shares nothing with a real instance, so both can run.
+        Err(_) if cli.mock => None,
         Err(error) => {
             eprintln!("nvoxide: single-instance bind failed: {error}");
             // The port is taken, so a primary exists but its token file was
             // not readable yet (simultaneous-launch race): retry forwarding
             // briefly before giving up.
-            if !cli.mock && retry_forward_to_running(&cli) {
+            if retry_forward_to_running(&cli) {
                 return ExitCode::SUCCESS;
             }
             // Continuing into a second full UI would mean two windows editing

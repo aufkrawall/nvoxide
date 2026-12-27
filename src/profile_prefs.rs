@@ -1,4 +1,5 @@
-//! Favorite game profiles and the list shown in the profile picker.
+//! Favorite game profiles, the list shown in the profile picker, and other choices that only
+//! nvoxide knows.
 //!
 //! Stored in `nvoxide.xml` next to the active `settings.xml`, not inside it: the
 //! original application drops elements it does not know when it saves that file.
@@ -47,6 +48,7 @@ impl ProfileFilter {
 struct Document {
     favorite_profiles: StringList,
     profile_filter: String,
+    description_collapsed: bool,
 }
 
 /// The driver treats profile names case-insensitively.
@@ -67,6 +69,7 @@ pub struct ProfilePrefs {
     favorites: Vec<String>,
     keys: HashSet<String>,
     filter: ProfileFilter,
+    description_collapsed: bool,
 }
 
 impl ProfilePrefs {
@@ -80,6 +83,7 @@ impl ProfilePrefs {
         let mut prefs = Self {
             path,
             filter: ProfileFilter::parse(&document.profile_filter),
+            description_collapsed: document.description_collapsed,
             ..Self::default()
         };
         for name in document.favorite_profiles.items {
@@ -97,6 +101,7 @@ impl ProfilePrefs {
                 items: self.favorites.clone(),
             },
             profile_filter: self.filter.as_str().to_owned(),
+            description_collapsed: self.description_collapsed,
         };
         settings::write_document(
             &self.path,
@@ -117,6 +122,16 @@ impl ProfilePrefs {
             self.filter = filter;
             self.save();
         }
+    }
+
+    /// Whether the box with the description of the selected setting shows only its title.
+    pub fn description_collapsed(&self) -> bool {
+        self.description_collapsed
+    }
+
+    pub fn set_description_collapsed(&mut self, collapsed: bool) {
+        self.description_collapsed = collapsed;
+        self.save();
     }
 
     /// The global profile is always listed first and cannot be a favorite.
@@ -256,7 +271,10 @@ mod tests {
         prefs.toggle_favorite(odd);
         prefs.set_filter(ProfileFilter::Favorites);
 
+        assert!(!prefs.description_collapsed());
+        prefs.set_description_collapsed(true);
         let mut loaded = ProfilePrefs::load_from(prefs.path().to_owned());
+        assert!(loaded.description_collapsed());
         assert_eq!(loaded.favorites, ["Doom", odd]);
         assert_eq!(loaded.filter(), ProfileFilter::Favorites);
 

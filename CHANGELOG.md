@@ -13,7 +13,7 @@ The entries describe the differences from the original.
 - **Column header:** the settings list has a header with dividers that resize the columns; a double-click fits a column to its content.
 - **Setup program:** nvoxide is available as a setup program and as a portable zip. The setup is written in Rust like nvoxide itself, installs for all users, updates an installed version and creates the shortcuts you choose. `/S` installs without a window. Removing nvoxide also removes its `.nip` file association; settings in `%LOCALAPPDATA%\nvoxide` are kept.
 - **Libraries only from Windows:** nvoxide loads system libraries only from Windows' own folder, so a file planted next to it in a download folder does not get administrator rights.
-- **Value lists:** a click anywhere in the value of the selected setting opens the list of values, not only on the arrow; typing a value still works. The mouse wheel then moves the highlighted entry and another click takes it, without moving the pointer there; small movements of the mouse while scrolling do not change it.
+- **Value lists:** a click anywhere in the value of the selected setting opens the list of values, not only on the arrow; typing a value still works. While the list is open, the mouse wheel moves the highlighted entry wherever the pointer is, and a click on the field or the list takes it. Small movements of the mouse do not change it.
 - **Adding applications:** after choosing a program, you decide whether the profile applies to its file name in any folder or only to this one file.
 - **Scroll bars:** always visible, wide enough to grab and beside the entries instead of on top of them.
 - **Description box:** a click on its title collapses it, and nvoxide remembers that.

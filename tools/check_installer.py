@@ -1,89 +1,76 @@
-"""Tries the installer: unpacks the release package, then installs, upgrades and removes
-a test package.
+#!/usr/bin/env python3
+"""Runs the built setup in its `-mock` mode: install, update, remove.
 
-The test package installs for the current user only, into a temporary folder, and needs no
-administrator rights. An installed nvoxide is not touched. Run `python3 build.py --installer`
-first.
+That mode uses a temporary folder and a registry key of the user, so it needs no
+administrator rights and does not touch an installed nvoxide. Run `python3 build.py --zip
+--installer` first.
 """
+
 from __future__ import annotations
 
-import os
-from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import winreg
+import zipfile
+from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-
-from tools.make_installer import write_msi  # noqa: E402
-
-FILES = ("nvoxide.exe", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-LICENSES.txt")
-NAME = "nvoxide installer test"
-SHORTCUT = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs" / f"{NAME}.lnk"
-UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+ROOT = Path(__file__).resolve().parents[1]
+MOCK = Path(tempfile.gettempdir()) / "nvoxide-mock-setup"
+FOLDER = MOCK / "Program Files/nvoxide"
+KEY = r"Software\nvoxide-mock-setup"
 
 
-def msiexec(*arguments: object) -> int:
-    command = ["msiexec", *map(str, arguments), "/qn", "/norestart"]
-    return subprocess.run(command, timeout=120).returncode
+def newest(pattern: str) -> Path:
+    return max(ROOT.glob(pattern), key=lambda path: path.stat().st_mtime)
 
 
-def listed_versions() -> list[str]:
-    """Versions of the test package in the list of installed apps."""
-    versions = []
-    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        with winreg.OpenKey(hive, UNINSTALL) as key:
-            for index in range(winreg.QueryInfoKey(key)[0]):
-                with winreg.OpenKey(key, winreg.EnumKey(key, index)) as entry:
-                    try:
-                        if winreg.QueryValueEx(entry, "DisplayName")[0] == NAME:
-                            versions.append(winreg.QueryValueEx(entry, "DisplayVersion")[0])
-                    except FileNotFoundError:
-                        continue
-    return versions
+def check(what: str, passed: bool) -> None:
+    print("ok" if passed else "FAILED", what)
+    if not passed:
+        raise SystemExit(1)
 
 
-def expect(step: str, actual: object, expected: object) -> None:
-    if actual != expected:
-        raise SystemExit(f"FAILED {step}: {actual!r} instead of {expected!r}")
-    print(f"ok {step}")
+def registered() -> dict[str, object]:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KEY) as key:
+            return {name: value for name, value, _ in (winreg.EnumValue(key, i) for i in range(winreg.QueryInfoKey(key)[1]))}
+    except FileNotFoundError:
+        return {}
+
+
+def run(command: str) -> int:
+    return subprocess.run(command, timeout=30).returncode
+
+
+def shortcuts() -> set[str]:
+    return {path.parent.name for path in MOCK.glob("*/nvoxide.lnk")}
 
 
 def main() -> None:
-    dist = ROOT / "dist"
-    release = max(ROOT.glob("nvoxide-*.msi"), key=lambda path: path.stat().st_mtime)
-    expect("nothing installed before", (listed_versions(), SHORTCUT.exists()), ([], False))
-    with tempfile.TemporaryDirectory() as temporary:
-        folder = Path(temporary).resolve()
-        expect("unpack release", msiexec("/a", release, f"TARGETDIR={folder / 'unpacked'}"), 0)
-        unpacked = {path.name: path.read_bytes() for path in (folder / "unpacked/nvoxide").iterdir()}
-        expect("unpacked files", unpacked, {name: (dist / name).read_bytes() for name in FILES})
+    setup = newest("nvoxide-*-setup.exe")
+    with zipfile.ZipFile(newest("nvoxide-*-portable.zip")) as archive:
+        portable = {name: archive.read(name) for name in archive.namelist()}
+    check("no earlier test is left", not MOCK.exists() and not registered())
 
-        packages = {}
-        for version in ("0.1.0", "0.2.0"):
-            packages[version] = folder / f"{version}.msi"
-            sources = [dist / name for name in FILES]
-            write_msi(packages[version], version, sources, ROOT / "assets/nvoxide.ico", test_name=NAME)
-        installed = folder / "installed"
+    check("install", run(f'"{setup}" /S -mock') == 0)
+    installed = {path.name: path.read_bytes() for path in FOLDER.iterdir()}
+    check("installed files are those of the portable package", installed == portable)
+    check("entry in the list of apps", registered().get("DisplayVersion") in setup.name)
+    check("shortcut only in the Start menu", shortcuts() == {"Start menu"})
 
-        def state() -> tuple:
-            files = {path.name for path in installed.iterdir()} if installed.exists() else set()
-            return files, SHORTCUT.exists(), listed_versions()
+    check("update", run(f'"{setup}" /S -mock -desktop -noStartMenu') == 0)
+    check("changed shortcuts", shortcuts() == {"Desktop"})
+    check("update again", run(f'"{setup}" /S -mock') == 0)
+    check("kept shortcuts", shortcuts() == {"Desktop"})
+    check("unknown argument is refused", run(f'"{setup}" /S -mock -instal') != 0)
 
-        try:
-            for step, version in (("install", "0.1.0"), ("upgrade", "0.2.0")):
-                expect(step, msiexec("/i", packages[version], f"INSTALLDIR={installed}"), 0)
-                expect(f"{step} result", state(), (set(FILES), True, [version]))
-            refused = msiexec("/i", packages["0.1.0"], f"INSTALLDIR={installed}")
-            expect("downgrade refused", refused, 1603)
-            expect("downgrade result", state(), (set(FILES), True, ["0.2.0"]))
-        finally:
-            for version in listed_versions():
-                removed = msiexec("/x", packages[version])
-                print(f"removed {version}: {removed}")
-        expect("nothing left", state(), (set(), False, []))
+    check("remove", run(str(registered()["QuietUninstallString"])) == 0)
+    check("nothing left", not FOLDER.exists() and not shortcuts() and not registered())
+    # The running uninstaller moves itself away. Deleting it at the next restart needs
+    # administrator rights, which this test does not have.
+    for path in sorted(MOCK.rglob("*"), reverse=True):
+        path.unlink() if path.is_file() else path.rmdir()
+    MOCK.rmdir()
 
 
 if __name__ == "__main__":

@@ -1,11 +1,15 @@
 //! Safe wrappers around the few Windows functions that nvoxide calls directly. Together
 //! with `nvapi/ffi.rs`, this file has all unsafe code of the program.
 
-use std::path::Path;
+use std::{
+    io,
+    os::windows::ffi::OsStringExt,
+    path::{Path, PathBuf},
+};
 
 use windows::{
     Win32::{
-        Foundation::POINT,
+        Foundation::{CloseHandle, POINT},
         Globalization::{
             CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar, WideCharToMultiByte,
         },
@@ -16,11 +20,24 @@ use windows::{
             },
             Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
         },
-        Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives},
-        System::Console::{ATTACH_PARENT_PROCESS, AttachConsole},
+        Storage::FileSystem::{
+            GetDriveTypeW, GetLogicalDrives, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW,
+        },
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize, IPersistFile,
+            },
+            Console::{ATTACH_PARENT_PROCESS, AttachConsole},
+            LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
+            Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+        },
         UI::{
             Shell::{
-                IsUserAnAdmin, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW,
+                FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, FOLDERID_PublicDesktop,
+                IShellLinkW, IsUserAnAdmin, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC,
+                SEE_MASK_NOCLOSEPROCESS, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify,
+                SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW, ShellLink,
             },
             WindowsAndMessaging::{
                 FE_FONTSMOOTHINGCLEARTYPE, GetSystemMetrics, MB_ICONWARNING, MessageBoxW,
@@ -63,6 +80,150 @@ pub fn run_as_admin(program: &Path, parameters: &str, directory: Option<&Path>) 
     };
     // Documented: larger than 32 on success. Declining the question gives 5.
     result.0 as isize > 32
+}
+
+/// The error with the number that Windows documents, instead of the one of COM.
+fn system_error(error: windows::core::Error) -> io::Error {
+    const WINDOWS_ERROR: i32 = 0x8007_0000_u32 as i32;
+    let code = error.code().0;
+    if code & !0xFFFF == WINDOWS_ERROR {
+        io::Error::from_raw_os_error(code & 0xFFFF)
+    } else {
+        io::Error::other(error)
+    }
+}
+
+/// Like `run_as_admin`, but waits until the program has ended and returns its exit code.
+pub fn run_as_admin_and_wait(program: &Path, parameters: &str) -> io::Result<u32> {
+    let program = HSTRING::from(program);
+    let parameters = HSTRING::from(parameters);
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(program.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // SAFETY: `cbSize` tells the size of the structure; its strings end with a zero and live
+    // until the call returns.
+    unsafe { ShellExecuteExW(&mut request) }.map_err(system_error)?;
+    let process = request.hProcess;
+    if process.is_invalid() {
+        return Err(io::Error::other("Windows returned no process"));
+    }
+    let mut code = 0;
+    // SAFETY: the mask above asks for this handle. It is ours and closed once, at the end.
+    unsafe {
+        WaitForSingleObject(process, INFINITE);
+        let result = GetExitCodeProcess(process, &mut code);
+        let _ = CloseHandle(process);
+        result.map_err(system_error)?;
+    }
+    Ok(code)
+}
+
+/// From now on, libraries are only loaded from Windows' own folder.
+pub fn load_libraries_only_from_system() {
+    // SAFETY: no preconditions.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
+/// Deletes a file at the next restart. Needs administrator rights.
+pub fn delete_at_restart(path: &Path) -> io::Result<()> {
+    // SAFETY: the string ends with a zero; no target means deletion.
+    unsafe { MoveFileExW(&HSTRING::from(path), None, MOVEFILE_DELAY_UNTIL_REBOOT) }
+        .map_err(system_error)
+}
+
+/// Folders for all users.
+#[derive(Clone, Copy)]
+pub enum CommonFolder {
+    ProgramFiles,
+    StartMenu,
+    Desktop,
+}
+
+pub fn common_folder(folder: CommonFolder) -> io::Result<PathBuf> {
+    let id = match folder {
+        CommonFolder::ProgramFiles => &FOLDERID_ProgramFiles,
+        CommonFolder::StartMenu => &FOLDERID_CommonPrograms,
+        CommonFolder::Desktop => &FOLDERID_PublicDesktop,
+    };
+    // SAFETY: the call returns a string that ends with a zero. It is copied before it is freed
+    // with the function that the documentation names.
+    unsafe {
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(system_error)?;
+        let path = PathBuf::from(std::ffi::OsString::from_wide(text.as_wide()));
+        CoTaskMemFree(Some(text.as_ptr().cast()));
+        Ok(path)
+    }
+}
+
+/// Uses COM on this thread as long as it lives.
+struct Com {
+    started: bool,
+}
+
+impl Com {
+    fn start() -> Self {
+        // SAFETY: no preconditions. An error means that the thread already uses COM in
+        // another way, which also works here.
+        let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        Self { started }
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.started {
+            // SAFETY: ends one successful start on this thread; `Com` stays on its thread
+            // because it is only a local variable of the functions below.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Writes a `.lnk` file that starts `target`.
+pub fn write_shortcut(path: &Path, target: &Path, description: &str) -> io::Result<()> {
+    let _com = Com::start();
+    let write = || {
+        // SAFETY: methods of live objects, which are released before COM ends; the strings
+        // end with a zero and live until each call returns.
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(target))?;
+            if let Some(folder) = target.parent() {
+                link.SetWorkingDirectory(&HSTRING::from(folder))?;
+            }
+            link.SetDescription(&HSTRING::from(description))?;
+            let file: IPersistFile = link.cast()?;
+            file.Save(&HSTRING::from(path), true)
+        }
+    };
+    write().map_err(system_error)
+}
+
+#[cfg(test)]
+pub fn shortcut_target(path: &Path) -> io::Result<PathBuf> {
+    use windows::Win32::{System::Com::STGM_READ, UI::Shell::SLGP_RAWPATH};
+    let _com = Com::start();
+    let mut buffer = [0; 1024];
+    // SAFETY: as above; the buffer carries its length, and the file details are optional.
+    unsafe {
+        let link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(system_error)?;
+        let file: IPersistFile = link.cast().map_err(system_error)?;
+        file.Load(&HSTRING::from(path), STGM_READ)
+            .map_err(system_error)?;
+        link.GetPath(&mut buffer, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .map_err(system_error)?;
+    }
+    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..length],
+    )))
 }
 
 /// Shows a message with a warning sign and waits until it is closed.

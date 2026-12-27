@@ -2,8 +2,8 @@
 """Single entry-point builder for nvoxide, a Rust rewrite of Nvidia Profile Inspector.
 
 Cargo/rustc is the build system. On Windows it uses Rust's LLVM toolchain, which brings its
-own linker and libraries: no Visual Studio, Windows SDK or .NET is needed. The installer is
-made with `makecab` and `msi.dll`, which are parts of Windows.
+own linker and libraries: no Visual Studio, Windows SDK or .NET is needed. The setup is the
+program itself with the documents appended (`src/setup.rs`).
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tomllib
@@ -337,6 +338,13 @@ def write_licenses(target: Path, args: argparse.Namespace) -> None:
     target.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+def write_setup(target: Path, exe: Path, documents: list[Path]) -> None:
+    """The program, the documents, their sizes and a mark; `src/setup.rs` reads it."""
+    contents = [path.read_bytes() for path in (exe, *documents)]
+    sizes = struct.pack(f"<{len(contents)}Q", *map(len, contents))
+    target.write_bytes(b"".join(contents) + sizes + b"nvoxide setup 01")
+
+
 def package(exe: Path, args: argparse.Namespace) -> None:
     if not exe.exists():
         raise FileNotFoundError(f"built executable not found: {exe}")
@@ -371,11 +379,9 @@ def package(exe: Path, args: argparse.Namespace) -> None:
                 zf.write(DIST / name, name)
         print(f"wrote {zip_path}")
     if args.installer:
-        from tools.make_installer import write_msi
-
-        msi_path = ROOT / f"nvoxide-{version}-windows-x64.msi"
-        write_msi(msi_path, version, [DIST / name for name in names], ASSETS / "nvoxide.ico")
-        print(f"wrote {msi_path}")
+        setup_path = ROOT / f"nvoxide-{version}-windows-x64-setup.exe"
+        write_setup(setup_path, out_exe, [DIST / name for name in names[1:]])
+        print(f"wrote {setup_path}")
 
 
 def main() -> int:
@@ -391,7 +397,7 @@ def main() -> int:
     parser.add_argument("--native-cpu", action="store_true", help="enable -C target-cpu=native for a host-only build")
     parser.add_argument("--no-package", action="store_true")
     parser.add_argument("--zip", action="store_true", help="also produce the portable release zip")
-    parser.add_argument("--installer", action="store_true", help="also produce the installer (.msi), on Windows")
+    parser.add_argument("--installer", action="store_true", help="also produce the setup program for Windows")
     args = parser.parse_args()
 
     if not args.toolchain and not args.target:

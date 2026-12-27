@@ -11,7 +11,8 @@ The entries describe the differences from the original.
 - **Favorite profiles:** a star in the profile picker and next to the open profile marks favorites (`Ctrl+D`). They are listed first, and the picker can show only favorites.
 - **"All Settings":** one list with every setting known from the catalogs, the driver and the profile scan, about 950 in total.
 - **Column header:** the settings list has a header with dividers that resize the columns; a double-click fits a column to its content.
-- **Installer:** nvoxide is available as a Windows Installer package and as a portable zip. The package installs for all users, replaces older versions and removes its `.nip` file association when it is uninstalled. Settings in `%LOCALAPPDATA%\nvoxide` are kept.
+- **Setup program:** nvoxide is available as a setup program and as a portable zip. The setup is written in Rust like nvoxide itself, installs for all users, updates an installed version and creates the shortcuts you choose. `/S` installs without a window. Removing nvoxide also removes its `.nip` file association; settings in `%LOCALAPPDATA%\nvoxide` are kept.
+- **Libraries only from Windows:** nvoxide loads system libraries only from Windows' own folder, so a file planted next to it in a download folder does not get administrator rights.
 
 ### Changed
 

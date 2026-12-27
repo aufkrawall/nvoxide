@@ -167,7 +167,7 @@ impl NpiTheme {
         }
     }
 
-    fn by_name(name: &str) -> Self {
+    pub(crate) fn by_name(name: &str) -> Self {
         match name {
             "MidnightTheme.xaml" => Self::midnight(),
             "SlateLightTheme.xaml" => Self::slate_light(),
@@ -492,7 +492,11 @@ struct Assets {
     gear: Option<egui::TextureHandle>,
 }
 
-fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+pub(crate) fn load_png_texture(
+    ctx: &egui::Context,
+    name: &str,
+    bytes: &[u8],
+) -> Option<egui::TextureHandle> {
     let decoded = image::load_from_memory(bytes).ok()?.to_rgba8();
     let size = [decoded.width() as usize, decoded.height() as usize];
     let image = egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw());

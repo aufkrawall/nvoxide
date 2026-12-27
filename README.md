@@ -47,8 +47,8 @@ tooling. My other open-source projects would also profit from donations; they ar
 ## Getting started
 
 1. Download nvoxide from the [releases page](https://github.com/aufkrawall/nvoxide/releases):
-   - `nvoxide-<version>-windows-x64.msi` installs it with a Start menu entry. A newer version replaces the
-     installed one, and Windows' list of installed apps removes it.
+   - `nvoxide-<version>-windows-x64-setup.exe` installs it. A newer setup updates the installed version, and
+     Windows' list of installed apps removes it. For scripts, `/S` installs without a window.
    - `nvoxide-<version>-windows-x64-portable.zip` runs from any folder.
 2. Start `nvoxide.exe`. It asks for administrator rights, because the driver only accepts changes to
    some older settings from elevated programs. `-noElevate` skips that and makes them read-only.
@@ -85,7 +85,7 @@ nvoxide.exe [options] [profiles.nip ...]
 | `-useSoftwareRendering`, `-softwareRendering` | Accepted for compatibility; rendering always happens on the CPU |
 | `-disableTransparency` | Accepted for compatibility |
 | `-mock` | Run against the deterministic mock driver (no GPU needed) |
-| `-unregisterFileType` | Remove this program's `.nip` file association (used by the uninstaller) |
+| `-uninstall` | Remove an installed nvoxide; with `/S` without a window |
 | `-noElevate` | Do not relaunch elevated; legacy "01 - Compatibility" settings cannot be written then |
 
 ## Building
@@ -100,7 +100,7 @@ rustup override set stable-x86_64-pc-windows-gnullvm    # for this folder only
 
 ```sh
 python3 build.py                      # release build, packaged in dist/
-python3 build.py --zip --installer    # also creates the portable zip and the installer
+python3 build.py --zip --installer    # also creates the portable zip and the setup
 cargo test                            # runs without an NVIDIA GPU
 ```
 

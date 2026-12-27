@@ -117,6 +117,20 @@ only what Windows itself contains, and the open-source `windows` crates (MIT or 
 declarations of the system functions. Microsoft's toolchain works as well:
 `python3 build.py --toolchain stable-x86_64-pc-windows-msvc`.
 
+### Setup program
+
+`build.py --installer` appends the documents, their sizes and a mark to `nvoxide.exe`. A program that finds
+this attachment on itself acts as the setup and installs itself without the attachment, so the installed
+files are the same as those in the portable zip (`src/setup.rs`). The window runs with normal rights. It
+starts a second process with administrator rights for the changes, which is the same as a silent run with
+`/S`, and gets the result through the exit code. While the setup runs, its file is locked against changes.
+
+The installed program removes itself with `-uninstall`. Windows cannot delete a running program, so it moves
+itself out of the folder and is deleted at the next restart. `-mock` tries the setup in a temporary folder
+without administrator rights; `tools/check_installer.py` uses it.
+
+### Disk space
+
 A release and a test build together take about 1 GB in `target/`. Old versions of dependencies stay
 there after updates; `cargo clean` removes them.
 

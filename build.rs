@@ -82,6 +82,13 @@ fn embed_windows_resources(out_dir: &Path) {
     let path = out_dir.join("nvoxide.res");
     std::fs::write(&path, resources).expect("write the resources");
     println!("cargo:rustc-link-arg-bins={}", path.display());
+
+    // Windows looks for libraries in the folder of the program first. nvoxide runs with
+    // administrator rights, also from a download folder, so it may only load Windows' own.
+    const SYSTEM_FOLDER_ONLY: &str = "/dependentloadflag:0x800";
+    let through_mingw_linker = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
+    let prefix = if through_mingw_linker { "-Xlink=" } else { "" };
+    println!("cargo:rustc-link-arg-bins={prefix}{SYSTEM_FOLDER_ONLY}");
 }
 
 /// Some crates name these libraries although their functions come from elsewhere. Rust's

@@ -18,7 +18,8 @@ NVIDIA App and the control panel do not show.
 
 ## Why nvoxide
 
-- **One file, nothing to install.** A single portable `nvoxide.exe` without .NET or other runtimes.
+- **Installer or portable.** A single `nvoxide.exe` without .NET or other runtimes; install it, or just
+  extract and start it.
 - **Your profiles keep working.** Reads and writes the same `.nip` files, `settings.xml`,
   `CustomSettingNames.xml` and `Reference.xml` as the original, with the same command-line flags.
 - **Every known setting.** "All Settings" lists about 950 settings, "Common Settings" the ones you
@@ -45,8 +46,10 @@ tooling. My other open-source projects would also profit from donations; they ar
 
 ## Getting started
 
-1. Download the zip from the [releases page](https://github.com/aufkrawall/nvoxide/releases) and
-   extract it anywhere.
+1. Download nvoxide from the [releases page](https://github.com/aufkrawall/nvoxide/releases):
+   - `nvoxide-<version>-windows-x64.msi` installs it with a Start menu entry. A newer version replaces the
+     installed one, and Windows' list of installed apps removes it.
+   - `nvoxide-<version>-windows-x64-portable.zip` runs from any folder.
 2. Start `nvoxide.exe`. It asks for administrator rights, because the driver only accepts changes to
    some older settings from elevated programs. `-noElevate` skips that and makes them read-only.
 3. Pick a game profile at the top, change values, then click **Apply Changes**.
@@ -61,7 +64,8 @@ SmartScreen may warn on the first start.
 
 On the first start, nvoxide copies your favorites and options from the original's `settings.xml` to
 `%LOCALAPPDATA%\nvoxide`. The original stays installed, unchanged and in charge of `.nip` files, so you
-can use both. A `settings.xml` next to `nvoxide.exe` takes priority, for portable use.
+can use both. A `settings.xml` next to `nvoxide.exe` takes priority, so a
+portable copy can carry its own settings.
 
 ## Command line
 
@@ -81,6 +85,7 @@ nvoxide.exe [options] [profiles.nip ...]
 | `-useSoftwareRendering`, `-softwareRendering` | Accepted for compatibility; rendering always happens on the CPU |
 | `-disableTransparency` | Accepted for compatibility |
 | `-mock` | Run against the deterministic mock driver (no GPU needed) |
+| `-unregisterFileType` | Remove this program's `.nip` file association (used by the uninstaller) |
 | `-noElevate` | Do not relaunch elevated; legacy "01 - Compatibility" settings cannot be written then |
 
 ## Building
@@ -88,9 +93,9 @@ nvoxide.exe [options] [profiles.nip ...]
 Requires [Rust](https://rustup.rs) with the MSVC toolchain, and Python 3.11 or newer.
 
 ```sh
-python3 build.py          # release build, packaged in dist/
-python3 build.py --zip    # also creates the release archive
-cargo test                # runs without an NVIDIA GPU
+python3 build.py                      # release build, packaged in dist/
+python3 build.py --zip --installer    # also creates the portable zip and the installer
+cargo test                            # runs without an NVIDIA GPU
 ```
 
 See the [technical overview](docs/technical-overview.md) for the build options, the setting catalogs and

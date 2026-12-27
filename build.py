@@ -274,6 +274,16 @@ def license_files(package: dict) -> list[Path]:
     return fonts
 
 
+def rust_license(args: argparse.Namespace) -> str:
+    """The Apache licence of the standard library, which comes with the toolchain."""
+    cmd = ["rustc"] + ([f"+{args.toolchain}"] if args.toolchain else []) + ["--print", "sysroot"]
+    sysroot = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
+    path = Path(sysroot) / "share/doc/rust/licenses/Apache-2.0.txt"
+    if not path.is_file():
+        raise SystemExit(f"error: {path} is missing; install the rust-docs component of the toolchain")
+    return path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+
+
 def write_licenses(target: Path, args: argparse.Namespace) -> None:
     """Collects the notices that the licences of the dependencies ask to be passed on."""
     texts: dict[str, list[str]] = {}
@@ -291,6 +301,7 @@ def write_licenses(target: Path, args: argparse.Namespace) -> None:
     if refused:
         raise SystemExit("error: licences to review before publishing:\n  " + "\n  ".join(refused))
     lines.append("- Rust standard library, MIT OR Apache-2.0, https://github.com/rust-lang/rust")
+    texts.setdefault(rust_license(args), []).append("Rust standard library, Copyright (c) The Rust Project Contributors")
     for text, users in texts.items():
         lines += ["", "=" * 80, *users, "=" * 80, "", text]
     target.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
@@ -318,16 +329,23 @@ def package(exe: Path, args: argparse.Namespace) -> None:
     for name in documents:
         shutil.copy2(ROOT / name, DIST / name)
     write_licenses(DIST / LICENSES_NAME, args)
+    names = (exe.name, *documents, LICENSES_NAME)
+    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    version = manifest["package"]["version"]
     if args.zip:
-        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-        zip_path = ROOT / f"nvoxide-{manifest['package']['version']}-windows-x64.zip"
+        zip_path = ROOT / f"nvoxide-{version}-windows-x64-portable.zip"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
             # Only what is packaged above: dist/ may also hold a settings.xml or
             # a customized catalog from running the application there.
-            for name in (exe.name, *documents, LICENSES_NAME):
-                if (DIST / name).is_file():
-                    zf.write(DIST / name, name)
+            for name in names:
+                zf.write(DIST / name, name)
         print(f"wrote {zip_path}")
+    if args.installer:
+        from tools.make_installer import write_msi
+
+        msi_path = ROOT / f"nvoxide-{version}-windows-x64.msi"
+        write_msi(msi_path, version, [DIST / name for name in names], ASSETS / "nvoxide.ico")
+        print(f"wrote {msi_path}")
 
 
 def main() -> int:
@@ -342,7 +360,8 @@ def main() -> int:
     parser.add_argument("--refresh-metadata", action="store_true", help="redownload pinned metadata")
     parser.add_argument("--native-cpu", action="store_true", help="enable -C target-cpu=native for a host-only build")
     parser.add_argument("--no-package", action="store_true")
-    parser.add_argument("--zip", action="store_true", help="also produce a release zip")
+    parser.add_argument("--zip", action="store_true", help="also produce the portable release zip")
+    parser.add_argument("--installer", action="store_true", help="also produce the installer (.msi), on Windows")
     args = parser.parse_args()
 
     if args.offline:

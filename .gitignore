@@ -2,6 +2,7 @@
 /target/
 /dist/
 /nvoxide-*.zip
+/nvoxide-*.msi
 __pycache__/
 
 # Setting catalogs, downloaded and checked by build.py

@@ -11,6 +11,7 @@ The entries describe the differences from the original.
 - **Favorite profiles:** a star in the profile picker and next to the open profile marks favorites (`Ctrl+D`). They are listed first, and the picker can show only favorites.
 - **"All Settings":** one list with every setting known from the catalogs, the driver and the profile scan, about 950 in total.
 - **Column header:** the settings list has a header with dividers that resize the columns; a double-click fits a column to its content.
+- **Installer:** nvoxide is available as a Windows Installer package and as a portable zip. The package installs for all users, replaces older versions and removes its `.nip` file association when it is uninstalled. Settings in `%LOCALAPPDATA%\nvoxide` are kept.
 
 ### Changed
 

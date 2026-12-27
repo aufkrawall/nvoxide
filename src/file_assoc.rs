@@ -166,6 +166,30 @@ mod imp {
         }
     }
 
+    /// Undoes `register` for this executable, for the uninstaller. A registration of
+    /// another program, or of another copy of nvoxide, stays.
+    pub fn unregister() -> bool {
+        let Ok(classes) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(r"Software\Classes", KEY_SET_VALUE | KEY_QUERY_VALUE)
+        else {
+            return false;
+        };
+        unregister_from(&classes, &open_command())
+    }
+
+    pub(super) fn unregister_from(classes: &RegKey, own_command: &str) -> bool {
+        let registered = read_default(classes, &open_command_key());
+        if !registered.is_some_and(|command| command.eq_ignore_ascii_case(own_command)) {
+            return false;
+        }
+        if read_default(classes, EXTENSION).is_some_and(|id| id.eq_ignore_ascii_case(PROG_ID))
+            && let Ok(extension) = classes.open_subkey_with_flags(EXTENSION, KEY_SET_VALUE)
+        {
+            let _ = extension.delete_value("");
+        }
+        classes.delete_subkey_all(PROG_ID).is_ok()
+    }
+
     /// Tells the shell that a file association changed so Explorer refreshes the
     /// icon and the "Open with" entry without waiting for a restart.
     pub fn notify_shell_changed() {
@@ -193,7 +217,7 @@ mod imp {
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{notify_shell_changed, register};
+pub use imp::{notify_shell_changed, register, unregister};
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
@@ -201,11 +225,14 @@ mod imp {
     pub fn register() -> bool {
         false
     }
+    pub fn unregister() -> bool {
+        false
+    }
     pub fn notify_shell_changed() {}
 }
 
 #[cfg(not(target_os = "windows"))]
-pub use imp::{notify_shell_changed, register};
+pub use imp::{notify_shell_changed, register, unregister};
 
 #[cfg(test)]
 mod tests {
@@ -227,6 +254,41 @@ mod tests {
         }
         assert!(command.ends_with(r"shell\open\command"));
         assert!(icon.ends_with("DefaultIcon"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn only_the_own_registration_is_removed() {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+        let path = format!(r"Software\nvoxide-test-{}", std::process::id());
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let (classes, _) = user.create_subkey(&path).expect("test key");
+        let set = |key: &str, value: &str| {
+            let (key, _) = classes.create_subkey(key).expect("subkey");
+            key.set_value("", &value).expect("value");
+        };
+        let default_of =
+            |key: &str| -> Option<String> { classes.open_subkey(key).ok()?.get_value("").ok() };
+        let command = super::imp::open_command_key();
+        set(&command, "mine");
+        set(".nip", "somebody.else");
+        let other_copy = super::imp::unregister_from(&classes, "another copy");
+        let kept = default_of(&command);
+        let foreign = super::imp::unregister_from(&classes, "MINE");
+        let foreign_extension = default_of(".nip");
+        set(&command, "mine");
+        set(".nip", super::PROG_ID);
+        let own = super::imp::unregister_from(&classes, "mine");
+        let (left_command, left_extension) = (default_of(&command), default_of(".nip"));
+        user.delete_subkey_all(&path).expect("clean up");
+
+        assert!(!other_copy);
+        assert_eq!(kept.as_deref(), Some("mine"));
+        assert!(foreign);
+        assert_eq!(foreign_extension.as_deref(), Some("somebody.else"));
+        assert!(own);
+        assert_eq!((left_command, left_extension), (None, None));
     }
 
     #[cfg(not(target_os = "windows"))]

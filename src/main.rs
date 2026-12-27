@@ -54,6 +54,7 @@ struct Cli {
     disable_transparency: bool,
     mock: bool,
     no_elevate: bool,
+    unregister_file_type: bool,
     help: bool,
 }
 
@@ -67,6 +68,14 @@ fn main() -> ExitCode {
     let cli = parse_cli();
     if cli.help {
         print_help();
+        return ExitCode::SUCCESS;
+    }
+
+    // Run by the uninstaller, which must not see a window or an elevation prompt.
+    if cli.unregister_file_type {
+        if file_assoc::unregister() {
+            file_assoc::notify_shell_changed();
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -429,6 +438,7 @@ fn parse_cli() -> Cli {
             "-disablescan" => cli.disable_scan = true,
             "-mock" => cli.mock = true,
             "-noelevate" | "--no-elevate" | "-noelevation" => cli.no_elevate = true,
+            "-unregisterfiletype" => cli.unregister_file_type = true,
             // Kept for upstream command-line compatibility.
             "-disabletransparency" => cli.disable_transparency = true,
             // Both spellings are accepted: `-useSoftwareRendering` is what the
@@ -494,6 +504,7 @@ fn print_help() {
         "  -disableTransparency     Accepted for upstream compatibility",
         "  -mock                    Run against a deterministic mock driver (no GPU needed)",
         "  -noElevate               Do not relaunch elevated; legacy settings (01 - Compatibility) cannot be written then",
+        "  -unregisterFileType      Remove this program's .nip file association and exit",
         "  -h, --help               Show this help",
     ];
     for line in lines {

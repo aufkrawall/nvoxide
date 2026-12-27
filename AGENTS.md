@@ -19,7 +19,8 @@ rule in both places, except for the compressed commit gate below.
 - `cargo clippy --all-targets`: lints (`unsafe_op_in_unsafe_fn = "deny"`, `unused_must_use = "deny"`).
 - `cargo fmt -- --check` and `rustfmt --edition 2024 --check src/app.rs src/original_ui.rs`: formatting. The two files are included from `src/main.rs`, so `cargo fmt` does not see them.
 - `cargo build --release`: final verification after every task with code changes; the task is not finished until it succeeds.
-- `python3 build.py --zip`: release packaging (pinned upstream catalogs with SHA-256 checks, removal of local paths from the binary). Publish only executables built this way: a plain `cargo build --release` embeds the builder's home directory.
+- `python3 build.py --zip --installer`: release packaging as portable zip and `.msi` (pinned upstream catalogs with SHA-256 checks, removal of local paths from the binary). Publish only executables built this way: a plain `cargo build --release` embeds the builder's home directory.
+- `python3 tools/check_installer.py`: installs, upgrades and removes a test package for the current user, after changes to `tools/make_installer.py`.
 - `python3 tools/make_icon.py`: regenerates the icon files, only after a design change.
 
 ## Workflow

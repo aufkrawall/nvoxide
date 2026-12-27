@@ -90,7 +90,13 @@ nvoxide.exe [options] [profiles.nip ...]
 
 ## Building
 
-Requires [Rust](https://rustup.rs) with the MSVC toolchain, and Python 3.11 or newer.
+Requires [Rust](https://rustup.rs) and Python 3.11 or newer. On Windows, Rust's LLVM toolchain is used. It
+brings its own linker, so Visual Studio and the Windows SDK are not needed. Set it up once:
+
+```sh
+rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal -c clippy -c rustfmt --force-non-host
+rustup override set stable-x86_64-pc-windows-gnullvm    # for this folder only
+```
 
 ```sh
 python3 build.py                      # release build, packaged in dist/

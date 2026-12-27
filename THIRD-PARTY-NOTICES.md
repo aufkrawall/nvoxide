@@ -15,7 +15,8 @@ The full license text, with this copyright notice, is in [LICENSE](LICENSE). All
 ## Libraries
 
 The released executable contains open-source libraries. Their licences are in `THIRD-PARTY-LICENSES.txt`
-next to it, which `build.py` collects from the exact versions in `Cargo.lock`.
+next to it, which `build.py` collects from the exact versions in `Cargo.lock`. It also contains parts of the MinGW-w64 runtime; see
+[licenses/MinGW-w64-runtime.txt](licenses/MinGW-w64-runtime.txt).
 
 ## NVIDIA driver settings
 

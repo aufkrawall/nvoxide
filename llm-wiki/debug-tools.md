@@ -143,7 +143,7 @@ For universal binaries, inspect each relevant architecture slice independently w
 - **Target artifacts:**
   - Debug binary: `target/debug/nvoxide.exe`
   - Release binary: `target/release/nvoxide.exe` or `dist/nvoxide.exe`
-  - Symbols: `target/debug/nvoxide.pdb`
+  - Symbols: off by default. `cargo build --config profile.dev.debug=true` puts DWARF information into the executable, for `lldb` or `gdb`. For WinDbg, build with `cargo +stable-x86_64-pc-windows-msvc build --config profile.dev.debug=true`, which writes `target/debug/nvoxide.pdb`
 - **Driver library:**
   - `nvapi64.dll` is dynamically loaded at runtime using `libloading` from standard system locations (`%WINDIR%\System32`).
 - **Deterministic test & verification mode:**

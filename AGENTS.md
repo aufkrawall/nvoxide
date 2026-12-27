@@ -14,13 +14,14 @@ rule in both places, except for the compressed commit gate below.
 
 ## Project commands
 
-- Toolchain: **Rust (edition 2024, MSRV 1.95)** via `cargo`. No .NET SDK or C# is involved. The MSVC target needs the linker and Windows SDK from the Visual Studio Build Tools; the SDK's resource compiler also embeds the icon and version information.
+- Toolchain: **Rust (edition 2024, MSRV 1.95)** via `cargo`. On Windows with `stable-x86_64-pc-windows-gnullvm`, set as the override of this folder (see README.md): it has its own linker and libraries. Keep the build free of Visual Studio, the Windows SDK, .NET and C#.
 - `cargo test`: all unit and integration tests, headless, using the mock driver backend.
 - `cargo clippy --all-targets`: lints (`unsafe_op_in_unsafe_fn = "deny"`, `unused_must_use = "deny"`).
 - `cargo fmt -- --check` and `rustfmt --edition 2024 --check src/app.rs src/original_ui.rs`: formatting. The two files are included from `src/main.rs`, so `cargo fmt` does not see them.
 - `cargo build --release`: final verification after every task with code changes; the task is not finished until it succeeds.
 - `python3 build.py --zip --installer`: release packaging as portable zip and `.msi` (pinned upstream catalogs with SHA-256 checks, removal of local paths from the binary). Publish only executables built this way: a plain `cargo build --release` embeds the builder's home directory.
 - `python3 tools/check_installer.py`: installs, upgrades and removes a test package for the current user, after changes to `tools/make_installer.py`.
+- Disk use: a build writes hundreds of megabytes. Use the one `target/` folder with the one toolchain above, not further `CARGO_TARGET_DIR`s, checkouts or toolchains; run a test module instead of everything while iterating; run `cargo clean` after updating dependencies or Rust, and when a task is done and `target/` exceeds 2 GB. Delete your own temporary build folders at the end.
 - `python3 tools/make_icon.py`: regenerates the icon files, only after a design change.
 
 ## Workflow
@@ -93,7 +94,7 @@ Regression coverage and diagnosability are first-class deliverables, not optiona
   - Command-line flags and semantics (`-silent`, `-mergeImport`, `-replaceImport`, `-exportCustomized`, `-showOnlyCSN`, `-noElevate`, `-mock`), including default output file names.
 - **Coexistence with the original:** nvoxide keeps its data in `%LOCALAPPDATA%\nvoxide` and uses its own ProgID. It reads the original's `settings.xml` once to import it, never writes to that folder and never takes over a file association that belongs to another application.
 - **Naming:** the product is "nvoxide", always in lower case and never "NVoxide" or "NVIDIA Oxide"; the binary is `nvoxide.exe`. "Nvidia Profile Inspector" is used only to credit the original or to describe the file format. Do not use NVIDIA's logos.
-- **Target architecture:** Windows x86_64 (`x86_64-pc-windows-msvc`). Linux builds (e.g. WSLg) are supported for cross-checks with X11/Wayland backends.
+- **Target architecture:** Windows x86_64 (`x86_64-pc-windows-gnullvm`; `x86_64-pc-windows-msvc` also works). Linux builds (e.g. WSLg) are supported for cross-checks with X11/Wayland backends.
 - **Elevation boundary:** the application relaunches elevated by default on Windows to permit writing legacy/compatibility driver setting IDs. `-noElevate` skips that; restricted settings are then read-only.
 - **Single-instance IPC:** a local loopback TCP socket (`127.0.0.1`), secured by a per-session random token in `%LOCALAPPDATA%`. Path inputs are strictly validated (only existing `.nip` files). The elevated primary instance must always prompt before applying imported profiles.
 - **Unsafe code:** only in `src/nvapi/ffi.rs` (calls to `nvapi64.dll`) and `src/win32.rs` (calls to Windows), behind functions that no caller can misuse. `Cargo.toml` denies it everywhere else, and denies every unsafe block without a `SAFETY:` comment. Look for a safe crate or standard library function first. If another file really needs an exception, mark its module with `#[expect(unsafe_code, reason = "...")]` and list the file here and in `Cargo.toml`.

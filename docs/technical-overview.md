@@ -109,6 +109,17 @@ does not.
 
 Direct cargo usage also works: `cargo build --release`.
 
+On Windows, `build.py` builds with `stable-x86_64-pc-windows-gnullvm`: Rust's LLVM linker with the
+MinGW-w64 libraries that come with that toolchain (`.cargo/config.toml`). The executable uses the C
+runtime that is part of Windows 10 and later. `build_resources.rs` writes the icon and the version
+information as a resource file, without a resource compiler. Of Microsoft's software, the build uses
+only what Windows itself contains, and the open-source `windows` crates (MIT or Apache-2.0) with the
+declarations of the system functions. Microsoft's toolchain works as well:
+`python3 build.py --toolchain stable-x86_64-pc-windows-msvc`.
+
+A release and a test build together take about 1 GB in `target/`. Old versions of dependencies stay
+there after updates; `cargo clean` removes them.
+
 ## Where setting names and values come from
 
 | Source | What it is | Common Settings | All Settings | Fills dropdowns by default |

@@ -4,11 +4,14 @@
 
 use std::path::Path;
 
+use build_resources::resource_file;
+
+mod build_resources;
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/CustomSettingNames.xml");
     println!("cargo:rerun-if-changed=assets/Reference.xml");
     println!("cargo:rerun-if-changed=assets/nvoxide.png");
-    println!("cargo:rerun-if-changed=assets/nvoxide.ico");
     println!("cargo:rerun-if-changed=assets/icon_predefined.png");
     println!("cargo:rerun-if-changed=assets/icon_globe.png");
     println!("cargo:rerun-if-changed=assets/icon_person.png");
@@ -48,25 +51,49 @@ fn main() {
         panic!("failed to write {}", app_destination.display());
     }
 
-    embed_windows_resources();
+    embed_windows_resources(Path::new(&out_dir));
+    provide_unused_libraries(Path::new(&out_dir));
 }
 
 /// Gives the executable its icon and the name that Explorer, Task Manager and the
 /// UAC prompt show.
-fn embed_windows_resources() {
+fn embed_windows_resources(out_dir: &Path) {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let mut resource = winresource::WindowsResource::new();
-    resource
-        .set_icon("assets/nvoxide.ico")
-        .set("ProductName", "nvoxide")
-        .set("FileDescription", "nvoxide")
-        .set("OriginalFilename", "nvoxide.exe")
-        .set("LegalCopyright", "MIT License");
-    if let Err(error) = resource.compile() {
-        panic!("failed to embed the Windows icon and version information: {error}");
+    println!("cargo:rerun-if-changed=assets/nvoxide.ico");
+    let version = std::env::var("CARGO_PKG_VERSION").expect("set by cargo");
+    let part = |name: &str| {
+        let value = std::env::var(format!("CARGO_PKG_VERSION_{name}")).expect("set by cargo");
+        value.parse().expect("version numbers up to 65535")
+    };
+    let resources = resource_file(
+        &std::fs::read("assets/nvoxide.ico").expect("read the icon"),
+        [part("MAJOR"), part("MINOR"), part("PATCH"), 0],
+        &[
+            ("FileDescription", "nvoxide"),
+            ("FileVersion", &version),
+            ("LegalCopyright", "MIT License"),
+            ("OriginalFilename", "nvoxide.exe"),
+            ("ProductName", "nvoxide"),
+            ("ProductVersion", &version),
+        ],
+    );
+    let path = out_dir.join("nvoxide.res");
+    std::fs::write(&path, resources).expect("write the resources");
+    println!("cargo:rustc-link-arg-bins={}", path.display());
+}
+
+/// Some crates name these libraries although their functions come from elsewhere. Rust's
+/// LLVM toolchain has no import libraries for them, so the linker gets empty ones.
+fn provide_unused_libraries(out_dir: &Path) {
+    if std::env::var("CARGO_CFG_TARGET_ABI").as_deref() != Ok("llvm") {
+        return;
     }
+    for name in ["advapi32", "gdi32", "shell32"] {
+        std::fs::write(out_dir.join(format!("lib{name}.a")), "!<arch>\n").expect("write library");
+    }
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
 }
 
 fn embed_or_empty(path: &str, out_var: &str) -> String {

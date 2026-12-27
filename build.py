@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Single entry-point builder for nvoxide, a Rust rewrite of Nvidia Profile Inspector.
 
-No Visual Studio, MSBuild, .NET SDK, WPF, WinForms, or Microsoft compiler toolchain is
-invoked by this script. Cargo/rustc is the build system. On Windows, the application still
-uses the operating-system ABI and NVIDIA's nvapi64.dll because the driver exposes DRS that way.
+Cargo/rustc is the build system. On Windows it uses Rust's LLVM toolchain, which brings its
+own linker and libraries: no Visual Studio, Windows SDK or .NET is needed. The installer is
+made with `makecab` and `msi.dll`, which are parts of Windows.
 """
 from __future__ import annotations
 
@@ -46,6 +46,31 @@ PACKAGED_CATALOG_SHA256 = {
     },
     "Reference.xml": {RESOURCE_SHA256["Reference.xml"]},
 }
+
+
+# Rust with the LLVM linker and MinGW-w64's libraries instead of Microsoft's.
+WINDOWS_TOOLCHAIN = "stable-x86_64-pc-windows-gnullvm"
+# Old versions of the dependencies stay in the build folder until it is cleaned.
+LARGE_BUILD_FOLDER = 2 * 1024**3
+
+
+def default_toolchain() -> str | None:
+    if os.name != "nt":
+        return None
+    listed = subprocess.run(["rustup", "toolchain", "list"], capture_output=True, text=True)
+    if WINDOWS_TOOLCHAIN in listed.stdout:
+        return WINDOWS_TOOLCHAIN
+    raise SystemExit(
+        f"error: the Rust toolchain {WINDOWS_TOOLCHAIN} is not installed. Install it with\n"
+        f"  rustup toolchain install {WINDOWS_TOOLCHAIN} --profile minimal --force-non-host\n"
+        "or choose another one with --toolchain."
+    )
+
+
+def warn_about_build_folder() -> None:
+    size = sum(path.stat().st_size for path in (ROOT / "target").rglob("*") if path.is_file())
+    if size > LARGE_BUILD_FOLDER:
+        print(f"note: target/ has {size / 1024**3:.1f} GB; `cargo clean` removes old build files")
 
 
 def run(cmd: list[str], *, env: dict[str, str] | None = None) -> None:
@@ -300,6 +325,11 @@ def write_licenses(target: Path, args: argparse.Namespace) -> None:
             texts.setdefault(text, []).append(f"{label} ({path.name})")
     if refused:
         raise SystemExit("error: licences to review before publishing:\n  " + "\n  ".join(refused))
+    if "gnullvm" in (args.target or args.toolchain or ""):
+        lines.append("- MinGW-w64 runtime, see below, https://www.mingw-w64.org")
+        lines.append("- LLVM libunwind, Apache-2.0 WITH LLVM-exception, https://llvm.org")
+        runtime = (ROOT / "licenses/MinGW-w64-runtime.txt").read_text(encoding="utf-8").strip()
+        texts.setdefault(runtime, []).append("MinGW-w64 runtime")
     lines.append("- Rust standard library, MIT OR Apache-2.0, https://github.com/rust-lang/rust")
     texts.setdefault(rust_license(args), []).append("Rust standard library, Copyright (c) The Rust Project Contributors")
     for text, users in texts.items():
@@ -354,7 +384,7 @@ def main() -> int:
     parser.set_defaults(release=True)
     parser.add_argument("--check", action="store_true", help="cargo check only")
     parser.add_argument("--target", help="Rust target triple, e.g. x86_64-pc-windows-gnu")
-    parser.add_argument("--toolchain", help="optional rustup toolchain name")
+    parser.add_argument("--toolchain", help=f"rustup toolchain name; on Windows {WINDOWS_TOOLCHAIN} by default")
     parser.add_argument("--locked", action="store_true", help="pass --locked to Cargo")
     parser.add_argument("--offline", action="store_true", help="do not download upstream metadata")
     parser.add_argument("--refresh-metadata", action="store_true", help="redownload pinned metadata")
@@ -364,6 +394,8 @@ def main() -> int:
     parser.add_argument("--installer", action="store_true", help="also produce the installer (.msi), on Windows")
     args = parser.parse_args()
 
+    if not args.toolchain and not args.target:
+        args.toolchain = default_toolchain()
     if args.offline:
         verify_offline_resources()
     else:
@@ -371,6 +403,7 @@ def main() -> int:
     exe = cargo(args)
     if exe is not None and not args.no_package:
         package(exe, args)
+    warn_about_build_folder()
     return 0
 
 

@@ -27,10 +27,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 
-[build-dependencies]
-# Icon and version information of the Windows executable.
-winresource = "0.1"
-
 # Windowing backends are implicit on Windows; Linux (e.g. WSLg) needs them enabled explicitly.
 # On Linux the shared build then only fails at runtime when NVIDIA's nvapi64.dll is absent.
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -56,8 +52,12 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
+# Debug information and the incremental cache made up two thirds of the build folder and
+# half of all writes. For a debugger: `cargo build --config profile.dev.debug=true`.
 [profile.dev]
 opt-level = 1
+debug = false
+incremental = false
 
 [lints.rust]
 # Unsafe code needs an `#[expect(unsafe_code, reason = "...")]` on its module and a

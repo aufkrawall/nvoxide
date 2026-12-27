@@ -20,6 +20,7 @@ The entries describe the differences from the original.
 - **Quick start:** on the same PC, the settings are on screen about a quarter of a second after the start. The driver is opened while the window is being created.
 - **`nvapi64.dll` only from the Windows folder:** a file of that name next to the program is not loaded.
 - **CPU rendering:** the window is drawn without the graphics driver, and its text follows the Windows ClearType settings. `-useSoftwareRendering` is accepted and has no effect.
+- **Built without Visual Studio:** the build needs only Rust and Python, neither the .NET SDK nor Microsoft's compiler, linker or Windows SDK.
 - **Own settings folder:** settings are kept in `%LOCALAPPDATA%\nvoxide`. The original's `settings.xml` is copied over on the first start and never changed. Favorite profiles are stored next to it in `nvoxide.xml`.
 - **`.nip` files keep opening in the original:** if Nvidia Profile Inspector is registered for them, nvoxide leaves that unchanged.
 - **`-silent` imports with an open window:** they are handed to the open window, which asks for confirmation.

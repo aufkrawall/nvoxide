@@ -86,7 +86,7 @@ fn address_path(folder: &Path) -> PathBuf {
 
 /// 128 bits of OS-seeded randomness without pulling in a dependency:
 /// `RandomState` derives its keys from the operating system RNG.
-fn random_token() -> String {
+pub fn random_token() -> String {
     let mut token = String::with_capacity(32);
     for round in 0u64..2 {
         let state = std::collections::hash_map::RandomState::new();
@@ -155,7 +155,7 @@ fn decode_payload(line: &str, expected_token: Option<&str>) -> Option<ForwardedP
 }
 
 /// Length-independent comparison so a peer cannot recover the token byte by byte.
-fn constant_time_eq(left: &str, right: &str) -> bool {
+pub fn constant_time_eq(left: &str, right: &str) -> bool {
     if left.len() != right.len() {
         return false;
     }

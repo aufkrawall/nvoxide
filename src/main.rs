@@ -15,6 +15,8 @@ mod dlss;
 mod driver;
 mod driver_constants;
 pub mod drs_util;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod elevated_output;
 mod elevation;
 mod file_assoc;
 mod games;
@@ -49,6 +51,7 @@ use std::{env, path::PathBuf, process::ExitCode, thread};
 
 use crate::driver::{Backend, customized_profiles, open_backend};
 use app::OriginalInspectorApp;
+use elevated_output::Output;
 use nip::{NipImportMode, NipProfiles};
 use settings::ImportMode;
 
@@ -67,6 +70,8 @@ struct Cli {
     mock: bool,
     no_elevate: bool,
     help: bool,
+    /// Where the process without administrator rights waits for the messages.
+    report_to: Option<String>,
 }
 
 impl Cli {
@@ -161,27 +166,42 @@ fn main() -> ExitCode {
             // Lossy on purpose: a `windows_subsystem` process cannot show the
             // panic a non-UTF-8 argument would cause in `env::args`, and lossy
             // paths still reach the receiver's existence check.
-            let arguments: Vec<String> = env::args_os()
+            let mut arguments: Vec<String> = env::args_os()
                 .skip(1)
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
+            let receiver = headless
+                .then(|| elevated_output::Receiver::start().ok())
+                .flatten();
+            if let Some(receiver) = &receiver {
+                arguments.push(elevated_output::ARGUMENT.to_owned());
+                arguments.push(receiver.address());
+            }
             if let Some(process) = elevation::relaunch_elevated(&arguments) {
                 // Once launched, never repeat an import, even if Windows loses the result.
                 if !headless {
                     return ExitCode::SUCCESS;
                 }
-                return elevated_exit_code(process.wait());
+                let result = process.wait();
+                let output = receiver.and_then(elevated_output::Receiver::finish);
+                return elevated_exit_code(result, output);
             }
         }
     }
 
     if headless {
-        return match run_headless(cli) {
+        let report_to = cli.report_to.clone();
+        let mut output = Output::default();
+        let result = run_headless(cli, &mut output.text);
+        if let Err(error) = &result {
+            output.errors = format!("nvoxide: {error}\n");
+        }
+        if !report_to.is_some_and(|address| output.send(&address)) {
+            output.print();
+        }
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("nvoxide: {error}");
-                ExitCode::FAILURE
-            }
+            Err(_) => ExitCode::FAILURE,
         };
     }
 
@@ -310,9 +330,14 @@ fn build_native_options(stored_settings: &settings::UserSettings) -> eframe::Nat
 }
 
 #[cfg(target_os = "windows")]
-fn elevated_exit_code(result: std::io::Result<u32>) -> ExitCode {
+fn elevated_exit_code(result: std::io::Result<u32>, output: Option<Output>) -> ExitCode {
+    if let Some(output) = &output {
+        output.print();
+    }
     match result {
         Ok(0) => return ExitCode::SUCCESS,
+        // Its own message says more.
+        Ok(_) if output.is_some_and(|output| !output.errors.is_empty()) => {}
         Ok(code) => {
             eprintln!("nvoxide: the command with administrator rights failed (exit code {code})")
         }
@@ -323,7 +348,12 @@ fn elevated_exit_code(result: std::io::Result<u32>) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run_headless(cli: Cli) -> Result<(), String> {
+/// Adds what was done to `text`, also if a later step fails.
+fn run_headless(cli: Cli, text: &mut String) -> Result<(), String> {
+    let mut say = |line: String| {
+        text.push_str(&line);
+        text.push('\n');
+    };
     let mut api = open_backend(cli.mock).map_err(|e| e.to_string())?;
     let mut conflicts = Vec::new();
 
@@ -335,23 +365,23 @@ fn run_headless(cli: Cli) -> Result<(), String> {
             NipImportMode::Replace
         };
         let report = api.import_nip(&profiles, mode).map_err(|e| e.to_string())?;
-        println!("{}", report.summary(profiles.profiles.len()));
+        say(report.summary(profiles.profiles.len()));
         conflicts = report.conflicts;
     }
 
     if let Some(path) = cli.export_customized {
         let output = customized_profiles(api.as_mut(), &mut |_, _| {})?;
         output.write_utf16(&path)?;
-        println!(
+        say(format!(
             "Exported {} customized profile(s) to {}",
             output.profiles.len(),
             path.display()
-        );
+        ));
     }
 
     if let Some(path) = cli.create_csn {
         create_csn(api.as_mut(), &path)?;
-        println!("Wrote {}", path.display());
+        say(format!("Wrote {}", path.display()));
     }
 
     if conflicts.is_empty() {
@@ -479,6 +509,10 @@ fn parse_arguments(args: &[String]) -> Cli {
                 cli.create_csn = Some(path);
             }
             "-h" | "--help" | "/?" => cli.help = true,
+            "-reportto" => {
+                index += 1;
+                cli.report_to = args.get(index).cloned();
+            }
             _ if arg.to_ascii_lowercase().ends_with(".nip") => {
                 cli.nip_files.push(PathBuf::from(arg))
             }
@@ -523,10 +557,15 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn a_missing_elevated_result_is_a_failure() {
-        assert_eq!(elevated_exit_code(Ok(0)), ExitCode::SUCCESS);
-        assert_eq!(elevated_exit_code(Ok(1)), ExitCode::FAILURE);
+        assert_eq!(elevated_exit_code(Ok(0), None), ExitCode::SUCCESS);
+        assert_eq!(elevated_exit_code(Ok(1), None), ExitCode::FAILURE);
+        let output = Output {
+            errors: "nvoxide: reason\n".into(),
+            ..Output::default()
+        };
+        assert_eq!(elevated_exit_code(Ok(1), Some(output)), ExitCode::FAILURE);
         assert_eq!(
-            elevated_exit_code(Err(std::io::Error::other("no handle"))),
+            elevated_exit_code(Err(std::io::Error::other("no handle")), None),
             ExitCode::FAILURE
         );
     }
@@ -534,6 +573,21 @@ mod tests {
     fn cli(arguments: &str) -> Cli {
         let arguments: Vec<String> = arguments.split(' ').map(str::to_owned).collect();
         parse_arguments(&arguments)
+    }
+
+    /// Regression: a command with administrator rights only left its exit code.
+    #[test]
+    fn a_headless_command_reports_what_it_did_and_why_it_failed() {
+        let folder = env::temp_dir().join(format!("nvoxide-headless-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let mut cli = cli("-mock -silent -exportCustomized out.nip -reportTo 1:abc");
+        assert_eq!(cli.report_to.as_deref(), Some("1:abc"));
+        cli.export_customized = Some(folder.join("out.nip"));
+        cli.create_csn = Some(folder.join("missing").join("csn.xml"));
+        let mut text = String::new();
+        assert!(run_headless(cli, &mut text).is_err());
+        assert!(text.starts_with("Exported "), "{text}");
+        std::fs::remove_dir_all(folder).expect("clean up");
     }
 
     /// Regression: "replace" was suggested whenever `-mergeImport` was missing.

@@ -178,6 +178,7 @@ The code layout mirrors the original module structure:
 | `src/app.rs` | `UI/ViewModels/MainViewModel.cs` + views |
 | `src/single_instance.rs` | `App.xaml.cs` single-instance hand-off |
 | `src/elevation.rs` | the WPF application manifest's `requireAdministrator` |
+| `src/elevated_output.rs` | none; messages of a command that runs as administrator |
 | `src/text_rendering.rs` | new: ClearType settings from Windows/DirectWrite |
 | `src/file_assoc.rs` | `Common/Helper/FileAssociationHelper.cs` |
 

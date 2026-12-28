@@ -722,15 +722,21 @@ impl OriginalInspectorApp {
             Pos2::new(globe_rect.right() + gap, rect.center().y - 19.0),
             Vec2::new(combo_w, 38.0),
         );
-        let person_rect = Rect::from_min_size(
+        let add_app_rect = Rect::from_min_size(
             Pos2::new(combo_rect.right() + gap, rect.center().y - 16.0),
             Vec2::splat(side_btn),
         );
 
         // Upstream's NavigateToGlobalCommand: always switches to the global /
         // base driver profile, whichever profile is selected right now.
-        let globe_resp =
-            title_icon_button(ui, globe_rect, rect, &theme, "Navigate to Global Profile");
+        let globe_resp = title_icon_button(
+            ui,
+            globe_rect,
+            rect,
+            &theme,
+            "Navigate to Global Profile",
+            true,
+        );
         if globe_resp.clicked() {
             self.inner.profile_picker_open = false;
             self.inner.select_global_profile();
@@ -743,24 +749,28 @@ impl OriginalInspectorApp {
 
         self.profile_picker(ui, combo_rect, rect);
 
-        if title_icon_button(
-            ui,
-            person_rect,
-            rect,
-            &theme,
-            "Add application to this profile",
-        )
-        .clicked()
+        // The global profile applies to every program and has no applications.
+        let can_add_app = !self.inner.global_selected;
+        let add_app_tooltip = if can_add_app {
+            "Add application to this profile"
+        } else {
+            "Add application — not for the global profile, which applies to all programs"
+        };
+        if title_icon_button(ui, add_app_rect, rect, &theme, add_app_tooltip, can_add_app).clicked()
         {
             self.inner.new_application = NewApplication::default();
             self.inner.new_find_file.clear();
             self.inner.add_application_open = true;
             self.inner.dialog_focus_requested = true;
         }
-        icons::person(
+        icons::add_application(
             ui.painter(),
-            shrink_rect(person_rect, 7.0),
-            theme.titlebar_text,
+            shrink_rect(add_app_rect, 7.0),
+            if can_add_app {
+                theme.titlebar_text
+            } else {
+                titlebar_tint(&theme, 0.35)
+            },
         );
 
         // Right cluster: theme toggle, info, window controls.
@@ -829,6 +839,7 @@ impl OriginalInspectorApp {
             rect,
             &theme,
             "Cycle theme (all four in About)",
+            true,
         );
         icons::half_circle(
             &ui.painter_at(theme_rect),
@@ -842,7 +853,7 @@ impl OriginalInspectorApp {
             self.inner.about_open = true;
         }
 
-        let info_resp = title_icon_button(ui, info_rect, rect, &theme, "About");
+        let info_resp = title_icon_button(ui, info_rect, rect, &theme, "About", true);
         icons::info(
             &ui.painter_at(info_rect),
             Rect::from_center_size(info_rect.center(), Vec2::splat(17.0)),
@@ -1274,7 +1285,7 @@ impl OriginalInspectorApp {
         // Defaults menu.
         let resp = toolbar_button(
             ui,
-            icons::eye,
+            icons::restore_defaults,
             label_of("Defaults"),
             "Defaults — restore profiles to driver defaults",
             true,
@@ -4909,17 +4920,23 @@ fn title_icon_button(
     bar: Rect,
     theme: &NpiTheme,
     tooltip: &str,
+    enabled: bool,
 ) -> egui::Response {
     let hit = screen_edge_hit_rect(ui, rect, bar);
+    let (sense, cursor) = if enabled {
+        (Sense::click(), egui::CursorIcon::PointingHand)
+    } else {
+        (Sense::hover(), egui::CursorIcon::NotAllowed)
+    };
     let resp = ui
         .interact(
             hit,
             Id::unique(("icon-btn", rect.left() as i32, rect.top() as i32)),
-            Sense::click(),
+            sense,
         )
         .on_hover_text(tooltip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if hovers(ui, hit) {
+        .on_hover_cursor(cursor);
+    if enabled && hovers(ui, hit) {
         ui.painter()
             .rect_filled(rect, 6.0, titlebar_tint(theme, 0.16));
     } else {
@@ -5258,6 +5275,8 @@ fn create_profile_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
 }
 
 fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
+    // The dialog adds to the open profile, which can change while it is shown.
+    app.inner.add_application_open &= !app.inner.global_selected;
     if !app.inner.add_application_open {
         return;
     }
@@ -5265,6 +5284,7 @@ fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
     let mut open = true;
     let mut cancelled = false;
     let mut browse = false;
+    let mut browse_by_path = false;
     let mut submitted = false;
     egui::Window::new(
         egui::RichText::new("Add Application").text_style(TextStyle::Name("Bold".into())),
@@ -5301,7 +5321,7 @@ fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
             browse = true;
         }
         ui.add_space(6.0);
-        application_scope(ui, &theme, &mut app.inner.new_application);
+        browse_by_path = application_scope(ui, &theme, &mut app.inner.new_application);
         ui.add_space(6.0);
         ui.label("Only if this file is in the same folder (optional):");
         ui.add(
@@ -5328,13 +5348,13 @@ fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
     if cancelled {
         open = false;
     }
-    if browse
+    if (browse || browse_by_path)
         && let Some(path) = rfd::FileDialog::new()
             .add_filter("Programs", &["exe"])
             .add_filter("All files", &["*"])
             .pick_file()
     {
-        app.inner.new_application.choose(&path);
+        app.inner.new_application.choose(&path, browse_by_path);
     }
     if submitted {
         let name_and_find = app.inner.new_application.text.trim().to_owned();
@@ -5347,7 +5367,9 @@ fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
 }
 
 /// Whether the driver applies the profile to one program or to all with the same name.
-fn application_scope(ui: &mut Ui, theme: &NpiTheme, application: &mut NewApplication) {
+/// Returns true if the full path is wanted but not known yet, so a file must be chosen.
+#[must_use]
+fn application_scope(ui: &mut Ui, theme: &NpiTheme, application: &mut NewApplication) -> bool {
     let by_path = application.is_path();
     let path = application.path.clone();
     let (name, path_label) = match &path {
@@ -5357,7 +5379,7 @@ fn application_scope(ui: &mut Ui, theme: &NpiTheme, application: &mut NewApplica
         ),
         None => (
             "By file name: in any folder".to_owned(),
-            "By full path: only one file, use Browse…".to_owned(),
+            "By full path: only one file, choose it…".to_owned(),
         ),
     };
     let width = ui.available_width();
@@ -5366,13 +5388,13 @@ fn application_scope(ui: &mut Ui, theme: &NpiTheme, application: &mut NewApplica
     {
         application.text = file_name(path).to_owned();
     }
-    ui.add_enabled_ui(path.is_some(), |ui| {
-        if menu_item_selected(ui, theme, &path_label, by_path, width)
-            && let Some(path) = path
-        {
-            application.text = path;
+    if menu_item_selected(ui, theme, &path_label, by_path, width) {
+        match path {
+            Some(path) => application.text = path,
+            None => return true,
         }
-    });
+    }
+    false
 }
 
 #[allow(clippy::needless_pass_by_ref_mut)]
@@ -6439,7 +6461,7 @@ mod ui_tests {
     fn a_new_application_can_be_a_name_or_a_path() {
         let game = r"C:\Games\Doom\doom.exe";
         let mut application = NewApplication::default();
-        application.choose(std::path::Path::new(game));
+        application.choose(std::path::Path::new(game), false);
         assert_eq!(application.text, "doom.exe");
         application.follow_text();
         assert_eq!(application.path.as_deref(), Some(game));
@@ -6688,21 +6710,31 @@ mod ui_tests {
 
     /// Clicks into a picker row at `x` and returns (row clicked, star clicked).
     fn click_picker_row(kind: ProfileKind, x: f32) -> (bool, bool) {
-        let ctx = egui::Context::default();
-        ctx.all_styles_mut(|style| style.spacing.item_spacing = Vec2::ZERO);
         let theme = NpiTheme::by_name("DarkTheme.xaml");
         let entry = PickerEntry {
             name: "Doom".into(),
             kind,
         };
-        let pos = Pos2::new(x, 13.0);
+        let mut result = (false, false);
+        click_at(Pos2::new(x, 13.0), |ui| {
+            let (row, star) =
+                picker_row(ui, &theme, &entry, 26.0, false, false, false, Some("Steam"));
+            result.0 |= row.clicked();
+            result.1 |= star;
+        });
+        result
+    }
+
+    /// Shows the content while the mouse moves to a position and clicks there.
+    fn click_at(pos: Pos2, mut content: impl FnMut(&mut Ui)) {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.spacing.item_spacing = Vec2::ZERO);
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let mut result = (false, false);
         for (step, event) in [
             None,
             Some(egui::Event::PointerMoved(pos)),
@@ -6718,15 +6750,48 @@ mod ui_tests {
                 events: event.into_iter().collect(),
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| {
-                let (row, star) =
-                    picker_row(ui, &theme, &entry, 26.0, false, false, false, Some("Steam"));
-                result.0 |= row.clicked();
-                result.1 |= star;
-            });
+            let mut output = ctx.run_ui(input, &mut content);
             output.textures_delta.clear();
         }
-        result
+    }
+
+    #[test]
+    fn a_disabled_title_button_takes_no_clicks() {
+        let theme = NpiTheme::by_name("DarkTheme.xaml");
+        let bar = Rect::from_min_size(Pos2::new(0.0, 20.0), Vec2::new(400.0, 56.0));
+        let rect = Rect::from_center_size(bar.center(), Vec2::splat(32.0));
+        for enabled in [true, false] {
+            let mut clicked = false;
+            click_at(rect.center(), |ui| {
+                clicked |= title_icon_button(ui, rect, bar, &theme, "Add", enabled).clicked();
+            });
+            assert_eq!(clicked, enabled);
+        }
+    }
+
+    /// Regression: the entry for the full path did not react before a program was chosen.
+    #[test]
+    fn the_full_path_can_be_wanted_before_a_program_is_chosen() {
+        let theme = NpiTheme::by_name("DarkTheme.xaml");
+        let game = r"C:\Games\Doom\doom.exe";
+        let click_full_path = |application: &mut NewApplication| {
+            let mut browse = false;
+            click_at(Pos2::new(100.0, 26.0 + 13.0), |ui| {
+                browse |= application_scope(ui, &theme, application);
+            });
+            browse
+        };
+
+        let mut application = NewApplication::default();
+        assert!(click_full_path(&mut application));
+        application.choose(std::path::Path::new(game), true);
+        assert_eq!(application.text, game);
+
+        // A known path is taken without asking for the file again.
+        application.choose(std::path::Path::new(game), false);
+        assert_eq!(application.text, "doom.exe");
+        assert!(!click_full_path(&mut application));
+        assert_eq!(application.text, game);
     }
 
     #[test]

@@ -2195,9 +2195,9 @@ pub(crate) struct NewApplication {
 }
 
 impl NewApplication {
-    fn choose(&mut self, path: &std::path::Path) {
+    fn choose(&mut self, path: &std::path::Path, by_path: bool) {
         let path = path.display().to_string();
-        self.text = file_name(&path).to_owned();
+        self.text = if by_path { &path } else { file_name(&path) }.to_owned();
         self.path = Some(path);
     }
 

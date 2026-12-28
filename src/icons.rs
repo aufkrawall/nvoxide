@@ -297,6 +297,19 @@ icons! {
         pen.arc((0.0, -4.4), 10.9, 24.0, 156.0);
         pen.ring((0.0, 0.0), 3.0);
     };
+    /// Back to the original state: an arrow around a dot, counterclockwise.
+    restore_defaults: |pen| {
+        pen.arc((0.0, 0.0), 9.0, -152.0, 150.0);
+        pen.line(&[(-9.0, -10.0), (-9.0, -4.0), (-3.0, -4.0)]);
+        pen.disc((0.0, 0.0), 2.5);
+    };
+    /// A program window with a plus sign.
+    add_application: |pen| {
+        pen.rounded_line(&[(10.0, -2.0), (10.0, -9.0), (-10.0, -9.0), (-10.0, 8.0), (-1.0, 8.0)], 2.5);
+        pen.line(&[(-10.0, -4.0), (10.0, -4.0)]);
+        pen.line(&[(2.0, 6.0), (10.0, 6.0)]);
+        pen.line(&[(6.0, 2.0), (6.0, 10.0)]);
+    };
     plus_box: |pen| {
         let edge = 8.5;
         let corners = [(-edge, -edge), (edge, -edge), (edge, edge), (-edge, edge), (-edge, -edge)];

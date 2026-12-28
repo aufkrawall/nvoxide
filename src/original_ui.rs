@@ -1828,7 +1828,7 @@ impl OriginalInspectorApp {
         ui.painter()
             .circle_filled(Pos2::new(add_rect.right() + 12.0, cy), 1.4, theme.text_dim);
 
-        let mut remove: Option<String> = None;
+        let mut remove = None;
         let mut hidden = 0usize;
         for (row_index, row) in rows.iter().enumerate() {
             if !expanded && row_index > 0 {
@@ -1929,7 +1929,7 @@ impl OriginalInspectorApp {
                     )
                     .on_hover_text(format!("Remove {details} from this profile"));
                 if remove_resp.clicked() {
-                    remove = Some(application.name.clone());
+                    remove = Some(crate::programs::Program::of(application));
                 }
                 let _ = chip_resp;
                 x += chip_w + 8.0;
@@ -1980,12 +1980,12 @@ impl OriginalInspectorApp {
             }
         }
 
-        if let Some(key) = remove {
+        if let Some(program) = remove {
             self.inner
                 .confirmations
                 .push_back(Confirmation::RemoveApplication {
                     profile: self.inner.selected_profile.clone(),
-                    key,
+                    program,
                 });
         }
         ui.add_space(4.0);
@@ -5198,6 +5198,7 @@ impl OriginalInspectorApp {
     fn dialogs(&mut self, ctx: &egui::Context) {
         create_profile_dialog(self, ctx);
         add_application_dialog(self, ctx);
+        import_problems_dialog(&mut self.inner, ctx);
         bit_editor_dialog(self, ctx);
         confirmation_dialogs(&mut self.inner, ctx);
         about_dialog(&mut self.inner, ctx);
@@ -5374,6 +5375,51 @@ fn add_application_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
         open = false;
     }
     app.inner.add_application_open = open && !submitted;
+}
+
+/// Programs that an import did not add, because they belong to other profiles.
+fn import_problems_dialog(app: &mut InspectorApp, ctx: &egui::Context) {
+    let Some(problems) = &app.import_problems else {
+        return;
+    };
+    let theme = NpiTheme::by_name(&app.settings.theme);
+    let mut open = true;
+    let mut closed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    egui::Window::new(
+        egui::RichText::new("Import incomplete").text_style(TextStyle::Name("Bold".into())),
+    )
+    .collapsible(false)
+    .pivot(Align2::CENTER_CENTER)
+    .default_pos(ctx.content_rect().center())
+    .resizable(false)
+    .frame(dialog_frame(&theme))
+    .open(&mut open)
+    .show(ctx, |ui| {
+        ui.set_width(520.0);
+        ui.label(
+            "These programs were not added. The driver allows a program only in one profile, \
+             so remove it from the other one and import again. Everything else was imported.",
+        );
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical()
+            .max_height(260.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for problem in problems.lines() {
+                    ui.label(egui::RichText::new(problem).color(theme.text_strong));
+                }
+            });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            closed |= ui.button("Close").clicked();
+            if ui.button("Copy").clicked() {
+                ui.ctx().copy_text(problems.clone());
+            }
+        });
+    });
+    if closed || !open {
+        app.import_problems = None;
+    }
 }
 
 /// Whether the driver applies the profile to one program or to all with the same name.
@@ -5751,11 +5797,16 @@ fn confirmation_dialogs(app: &mut InspectorApp, ctx: &egui::Context) {
                     dialog_buttons(ui, &theme, &mut result);
                 })
         }
-        Confirmation::RemoveApplication { .. } => {
+        Confirmation::RemoveApplication { program, .. } => {
             egui::Modal::new(egui::Id::unique("confirm-remove-app"))
                 .frame(frame)
                 .show(ctx, |ui| {
-                    ui.label("Remove application from profile?");
+                    ui.label(match &program.find_file {
+                        Some(file) => {
+                            format!("Remove {} [{file}] from the profile?", program.name)
+                        }
+                        None => format!("Remove {} from the profile?", program.name),
+                    });
                     dialog_buttons(ui, &theme, &mut result);
                 })
         }

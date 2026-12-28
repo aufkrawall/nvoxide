@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Adding applications:** if a program already belongs to another profile, the message names that profile instead of an error number.
+- **Import messages:** an import says how many settings it skipped because the driver does not have them or because they need administrator rights.
+
+### Fixed
+
+- **Resetting a setting:** a value that NVIDIA itself had set in a game profile disappeared after changing and resetting it. It now comes back, also when a "replace" import resets it.
+- **Import with a program from another profile:** one such program stopped the import of the whole file. Now everything else is imported, and a window lists the programs that were left out.
+- **Programs with a condition:** applications that need a certain file in their folder could not be removed, and neither could profiles that contain them. If a program had several of them, an import used the first one for all.
+- **Programs with wildcards and paths:** entries such as `gimp*.exe` in any profile no longer prevent importing or adding a program with a more precise name or path.
+- **Profile names that differ only in upper and lower case:** an import mixed up their settings.
+- **Wrong files:** importing a file that contains no profiles, such as a saved web page, reports an error instead of success.
+
 ## 0.1.0 - 2026-12-28
 
 First public version: a Rust rewrite of [Nvidia Profile Inspector](https://github.com/Orbmu2k/nvidiaProfileInspector).

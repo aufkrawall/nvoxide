@@ -25,14 +25,14 @@ use super::{NvApiError, Result};
 
 const NVAPI_OK: i32 = 0;
 const NVAPI_END_ENUMERATION: i32 = -7;
-/// Returned by DRS_SetSetting / DRS_DeleteProfileSetting for setting ids the driver does
-/// not expose at all (the same ids report `SETTING_NOT_FOUND` from DRS_GetSetting and are
-/// missing from DRS_EnumAvailableSettingIds). Empirically established on 6xx drivers: only
-/// exposed ids are accepted, on every profile alike, regardless of value or location.
-pub const NVAPI_SETTING_NOT_REGISTERED: i32 = -137;
-/// Same number as `NVAPI_SETTING_NOT_REGISTERED`; DRS_CreateApplication reports it when
-/// the executable already belongs to a profile.
-pub const NVAPI_EXECUTABLE_ALREADY_IN_USE: i32 = -137;
+/// Returned by DRS_SetSetting / DRS_DeleteProfileSetting without administrator rights, and
+/// also with them for setting ids the driver does not expose at all (the same ids report
+/// `SETTING_NOT_FOUND` from DRS_GetSetting and are missing from
+/// DRS_EnumAvailableSettingIds). Empirically established on 6xx drivers: only exposed ids
+/// are accepted, on every profile alike, regardless of value or location.
+pub const NVAPI_INVALID_USER_PRIVILEGE: i32 = -137;
+/// Another entry for the executable exists; see `programs`.
+pub const NVAPI_EXECUTABLE_ALREADY_IN_USE: i32 = -167;
 pub const NVAPI_SETTING_NOT_FOUND: i32 = -160;
 const NVAPI_PROFILE_NOT_FOUND: i32 = -163;
 const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
@@ -209,6 +209,7 @@ type QueryInterface = unsafe extern "C" fn(u32) -> *mut c_void;
 type SimpleFn = unsafe extern "C" fn() -> i32;
 type SessionFn = unsafe extern "C" fn(Handle) -> i32;
 type ProfileFn = unsafe extern "C" fn(Handle, Handle) -> i32;
+type SettingFn = unsafe extern "C" fn(Handle, Handle, u32) -> i32;
 type FileFn = unsafe extern "C" fn(Handle, *const u16) -> i32;
 
 /// The functions of NVAPI that nvoxide uses.
@@ -229,7 +230,7 @@ struct Functions {
     enum_profiles: unsafe extern "C" fn(Handle, u32, *mut Handle) -> i32,
     profile_count: unsafe extern "C" fn(Handle, *mut u32) -> i32,
     create_application: unsafe extern "C" fn(Handle, Handle, *mut NvApplicationV4) -> i32,
-    delete_application: unsafe extern "C" fn(Handle, Handle, *const u16) -> i32,
+    delete_application: unsafe extern "C" fn(Handle, Handle, *mut NvApplicationV4) -> i32,
     enum_applications:
         unsafe extern "C" fn(Handle, Handle, u32, *mut u32, *mut NvApplicationV4) -> i32,
     find_application:
@@ -240,7 +241,8 @@ struct Functions {
     enum_setting_ids: unsafe extern "C" fn(*mut u32, *mut u32) -> i32,
     enum_setting_values: unsafe extern "C" fn(u32, *mut u32, *mut NvSettingValues) -> i32,
     setting_name: unsafe extern "C" fn(u32, *mut u16) -> i32,
-    delete_setting: unsafe extern "C" fn(Handle, Handle, u32) -> i32,
+    delete_setting: SettingFn,
+    restore_setting: SettingFn,
     restore_all: SessionFn,
     restore_profile: ProfileFn,
 }
@@ -289,7 +291,7 @@ impl Functions {
             enum_profiles: required!("DRS_EnumProfiles", 0xBC37_1EE0),
             profile_count: required!("DRS_GetNumProfiles", 0x1DAE_4FBC),
             create_application: required!("DRS_CreateApplication", 0x4347_A9DE),
-            delete_application: required!("DRS_DeleteApplication", 0x2C69_4BC6),
+            delete_application: required!("DRS_DeleteApplicationEx", 0xC5EA_85A1),
             enum_applications: required!("DRS_EnumApplications", 0x7FA2_173A),
             // SAFETY: the field's type is the signature of DRS_FindApplicationByName.
             find_application: unsafe { optional(query, &[0xEEE5_66B2]) },
@@ -300,6 +302,7 @@ impl Functions {
             enum_setting_values: required!("DRS_EnumAvailableSettingValues", 0x2EC3_9F90),
             setting_name: required!("DRS_GetSettingNameFromId", 0x1EB1_3791, 0xD61C_BE6E),
             delete_setting: required!("DRS_DeleteProfileSetting", 0xD20D_29DF, 0xE4A2_6362),
+            restore_setting: required!("DRS_RestoreProfileDefaultSetting", 0x53F0_381E),
             restore_all: required!("DRS_RestoreAllDefaults", 0x5927_B094),
             restore_profile: required!("DRS_RestoreProfileDefault", 0xFA5F_6134),
         })
@@ -641,13 +644,36 @@ impl Session {
         })
     }
 
-    pub fn delete_application(&mut self, profile: Profile, name: WideName) -> Result<()> {
-        let handle = self.handle_of(profile)?;
-        // SAFETY: session and profile are open; the name ends with a zero.
-        let status = unsafe {
-            (self.driver.functions.delete_application)(self.handle.as_ptr(), handle, name.as_ptr())
+    /// Deletes the first entry that `wanted` accepts. Returns whether there was one.
+    ///
+    /// DRS_DeleteApplication, which takes only a name, does not find entries that need a
+    /// file in the same folder.
+    pub fn delete_application(
+        &mut self,
+        profile: Profile,
+        wanted: impl Fn(&NvApplicationV4) -> bool,
+    ) -> Result<bool> {
+        let mut found: Option<Box<NvApplicationV4>> = None;
+        self.for_each_application(profile, |application| {
+            if found.is_none() && wanted(application) {
+                let mut copy = NvApplicationV4::new_boxed();
+                *copy = *application;
+                found = Some(copy);
+            }
+        })?;
+        let Some(mut application) = found else {
+            return Ok(false);
         };
-        check(status, "DRS_DeleteApplication")
+        let handle = self.handle_of(profile)?;
+        // SAFETY: session and profile are open; the version of `application` tells its size.
+        let status = unsafe {
+            (self.driver.functions.delete_application)(
+                self.handle.as_ptr(),
+                handle,
+                &mut *application,
+            )
+        };
+        check(status, "DRS_DeleteApplicationEx").map(|()| true)
     }
 
     pub fn for_each_application(
@@ -794,11 +820,21 @@ impl Session {
         })
     }
 
-    /// Returns the driver's status, because callers handle some errors.
+    /// Removes a setting, also a value of NVIDIA. Returns the driver's status, because
+    /// callers handle some errors.
     pub fn delete_setting(&mut self, profile: Profile, id: u32) -> Result<i32> {
+        self.call_setting(self.driver.functions.delete_setting, profile, id)
+    }
+
+    /// Gives a setting the value of NVIDIA back, or removes it if there is none.
+    pub fn restore_setting(&mut self, profile: Profile, id: u32) -> Result<i32> {
+        self.call_setting(self.driver.functions.restore_setting, profile, id)
+    }
+
+    fn call_setting(&mut self, function: SettingFn, profile: Profile, id: u32) -> Result<i32> {
         let handle = self.handle_of(profile)?;
         // SAFETY: session and profile are open.
-        Ok(unsafe { (self.driver.functions.delete_setting)(self.handle.as_ptr(), handle, id) })
+        Ok(unsafe { function(self.handle.as_ptr(), handle, id) })
     }
 }
 

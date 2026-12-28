@@ -139,7 +139,28 @@ mod tests {
             Some(SettingValue::Dword(0xF0F0))
         );
 
-        // Reset removes the override again.
+        // A reset gives a value of NVIDIA back instead of deleting it with the override.
+        let predefined = 0x1095_DEF8;
+        let game = "Red Dead Redemption 2";
+        let original = backend.profile(game, &[]).unwrap().settings[&predefined].clone();
+        assert!(original.current_is_predefined);
+        let change = |edit| ProfileEdits {
+            settings: [(predefined, edit)].into(),
+        };
+        let set = SettingEdit::Set {
+            setting_type: SettingType::Dword,
+            value: SettingValue::Dword(7),
+        };
+        backend.apply_edits(game, &change(set)).unwrap();
+        assert!(backend.profile(game, &[]).unwrap().settings[&predefined].customized());
+        backend
+            .apply_edits(game, &change(SettingEdit::Reset))
+            .unwrap();
+        let after = backend.profile(game, &[]).unwrap().settings[&predefined].clone();
+        assert!(!after.customized());
+        assert_eq!(after.effective_value(), original.effective_value());
+
+        // An override without such a value is removed.
         let mut reset = ProfileEdits::default();
         reset.settings.insert(0x10F1_DC81, SettingEdit::Reset);
         backend.apply_edits("_MY_CUSTOM_PROFILE", &reset).unwrap();
@@ -517,7 +538,7 @@ mod tests {
     }
 
     /// DRS_CreateApplication rejects a full path when another profile owns the
-    /// bare exe name (-137); upstream moves the entry over and restores it in
+    /// bare exe name; upstream moves the entry over and restores it in
     /// the owning profile best effort.
     #[test]
     fn add_application_full_path_mitigates_already_in_use_and_restores_owner() {
@@ -644,8 +665,8 @@ mod tests {
             "imported applications are added"
         );
         assert!(
-            !after.settings.contains_key(&0x1093_0F46),
-            "unlisted user overrides are removed by Replace"
+            !after.settings[&0x1093_0F46].customized(),
+            "unlisted user overrides get the value of NVIDIA back"
         );
         let predefined = &before.settings[&0x1095_DEF8];
         assert_eq!(

@@ -26,6 +26,8 @@ mod mock;
 mod model;
 mod nip;
 mod profile_prefs;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod programs;
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 #[cfg_attr(not(target_os = "windows"), allow(dead_code, unused_imports))]
 mod nvapi;
@@ -269,19 +271,18 @@ fn build_native_options(stored_settings: &settings::UserSettings) -> eframe::Nat
 
 fn run_headless(cli: Cli) -> Result<(), String> {
     let mut api = open_backend(cli.mock).map_err(|e| e.to_string())?;
+    let mut conflicts = Vec::new();
 
     if !cli.nip_files.is_empty() {
         let profiles = NipProfiles::merge_files(&cli.nip_files)?;
-        api.import_nip(
-            &profiles,
-            if cli.merge {
-                NipImportMode::Merge
-            } else {
-                NipImportMode::Replace
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        println!("Imported {} profile(s)", profiles.profiles.len());
+        let mode = if cli.merge {
+            NipImportMode::Merge
+        } else {
+            NipImportMode::Replace
+        };
+        let report = api.import_nip(&profiles, mode).map_err(|e| e.to_string())?;
+        println!("{}", report.summary(profiles.profiles.len()));
+        conflicts = report.conflicts;
     }
 
     if let Some(path) = cli.export_customized {
@@ -311,7 +312,11 @@ fn run_headless(cli: Cli) -> Result<(), String> {
         println!("Wrote {}", path.display());
     }
 
-    Ok(())
+    if conflicts.is_empty() {
+        Ok(())
+    } else {
+        Err(conflicts.join("\nnvoxide: "))
+    }
 }
 
 fn create_csn(api: &mut dyn Backend, path: &std::path::Path) -> Result<(), String> {

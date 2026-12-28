@@ -17,8 +17,8 @@ of the files. Pushing, tagging and publishing need the maintainer's explicit app
 3. In `CHANGELOG.md`, rename `## Unreleased` to `## <version> - <date>`.
 4. Retake `docs/screenshots/main.png` if the interface has changed visibly. Use `-mock`, so the picture shows no
    games or profiles of the PC.
-5. Run the checks from `AGENTS.md` and, on a PC with an NVIDIA driver, the read-only
-   `cargo test live_driver -- --ignored`.
+5. Run the checks from `AGENTS.md` and, on a PC with an NVIDIA driver,
+   `cargo test live_driver -- --ignored`, best also as administrator. It saves nothing in the driver.
 6. Commit with the checks from [secret-leak-prevention.md](secret-leak-prevention.md).
 
 ## Build and test

@@ -14,8 +14,9 @@ use crate::{
         Application, ProfileData, ProfileEdits, ProfileSummary, SettingEdit, SettingLocation,
         SettingState, SettingType, SettingValue,
     },
-    nip::{NipImportMode, NipProfiles, find_file_for, nip_setting_value},
+    nip::{ImportReport, NipImportMode, NipProfiles, nip_setting_value},
     nvapi::{NvApiError, Result, ScanOutput},
+    programs::{self, Database, Program},
 };
 
 const GLOBAL_NAME: &str = "Global Driver Profile";
@@ -307,6 +308,7 @@ impl crate::driver::Backend for MockNvApi {
                     setting_type,
                     value,
                 } => {
+                    let predefined = self.predefined_value(index, *id);
                     self.store[index].settings.insert(
                         *id,
                         SettingState {
@@ -315,14 +317,15 @@ impl crate::driver::Backend for MockNvApi {
                             setting_type: *setting_type,
                             location: SettingLocation::CurrentProfile,
                             current_is_predefined: false,
-                            predefined_valid: false,
-                            predefined_value: default_of(*setting_type, *id),
+                            predefined_valid: predefined.is_some(),
+                            predefined_value: predefined
+                                .unwrap_or_else(|| default_of(*setting_type, *id)),
                             current_value: value.clone(),
                         },
                     );
                 }
                 SettingEdit::Reset => {
-                    self.store[index].settings.remove(id);
+                    self.reset_setting(index, *id);
                 }
             }
         }
@@ -331,83 +334,54 @@ impl crate::driver::Backend for MockNvApi {
         Ok(())
     }
 
-    fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode) -> Result<()> {
-        // Pre-validate every setting of every imported profile before touching
-        // the store: one unparsable value must not abort the import after
-        // Replace-mode deletions already happened (real-backend parity), and
-        // the error names the offending profile and setting.
+    fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode) -> Result<ImportReport> {
+        let mut report = ImportReport::default();
+        profiles.validate().map_err(NvApiError::InvalidValue)?;
         for profile in &profiles.profiles {
-            if profile.profile_name.is_empty() {
-                continue;
-            }
-            for setting in &profile.settings.items {
-                if let Err(error) = nip_setting_value(setting) {
-                    return Err(NvApiError::InvalidValue(format!(
-                        "profile '{}', setting 0x{:08X} ({}): {error}",
-                        profile.profile_name, setting.setting_id, setting.setting_name_info
-                    )));
-                }
-            }
-        }
-        for profile in &profiles.profiles {
-            if profile.profile_name.is_empty() {
-                continue;
-            }
             let exists = self.profile_index_by_name(&profile.profile_name).is_some();
-            if mode == NipImportMode::Replace && exists {
-                let index = self.profile_index_by_name(&profile.profile_name).unwrap();
-                // Real-backend Replace parity: only unlisted applications and
-                // unlisted user overrides are removed; predefined-current
-                // values and everything the import re-defines stay.
-                self.store[index].applications.retain(|application| {
-                    profile
-                        .executables
-                        .items
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(&application.name))
-                });
+            let index = self.ensure_profile(&profile.profile_name);
+            let replace = mode == NipImportMode::Replace;
+            let conflicts = programs::import(self, index, profile, replace)?;
+            let without_effect =
+                !exists && !conflicts.is_empty() && self.store[index].applications.is_empty();
+            report.add_conflicts(&profile.profile_name, &conflicts, without_effect);
+            if without_effect {
+                self.delete_profile(&profile.profile_name)?;
+                continue;
+            }
+            if replace {
+                // Real-backend Replace parity: only unlisted user overrides are removed;
+                // predefined-current values and everything the import re-defines stay.
                 let imported_ids: Vec<u32> = profile
                     .settings
                     .items
                     .iter()
                     .map(|item| item.setting_id)
                     .collect();
-                self.store[index]
+                let unlisted: Vec<u32> = self.store[index]
                     .settings
-                    .retain(|id, state| state.current_is_predefined || imported_ids.contains(id));
-            }
-            let index = self.ensure_profile(&profile.profile_name);
-            for executable in &profile.executables.items {
-                let already = self.store[index]
-                    .applications
-                    .iter()
-                    .any(|application| application.name.eq_ignore_ascii_case(executable));
-                if !already {
-                    let mut new_application = app(executable);
-                    if let Some(find_file) = find_file_for(profile, executable) {
-                        new_application.file_in_folder = find_file.to_owned();
-                    }
-                    self.store[index].applications.push(new_application);
-                } else if let Some(find_file) = find_file_for(profile, executable)
-                    && let Some(slot) = self.store[index]
-                        .applications
-                        .iter_mut()
-                        .find(|application| application.name.eq_ignore_ascii_case(executable))
-                {
-                    slot.file_in_folder = find_file.to_owned();
+                    .values()
+                    .filter(|state| state.customized() && !imported_ids.contains(&state.id))
+                    .map(|state| state.id)
+                    .collect();
+                for id in unlisted {
+                    self.reset_setting(index, id);
                 }
             }
             for setting in &profile.settings.items {
                 let ty = crate::model::SettingType::from(setting.value_type);
                 let value = nip_setting_value(setting).map_err(NvApiError::InvalidValue)?;
-                self.store[index].settings.insert(
-                    setting.setting_id,
-                    state(setting.setting_id, ty, value, true),
-                );
+                let predefined = self.predefined_value(index, setting.setting_id);
+                let mut state = state(setting.setting_id, ty, value, true);
+                state.predefined_valid = predefined.is_some();
+                if let Some(predefined) = predefined {
+                    state.predefined_value = predefined;
+                }
+                self.store[index].settings.insert(state.id, state);
             }
         }
         self.regenerate_persisted_text();
-        Ok(())
+        Ok(report)
     }
 
     fn restore_profile(&mut self, profile_name: &str) -> Result<()> {
@@ -475,38 +449,14 @@ impl crate::driver::Backend for MockNvApi {
         find_file: Option<&str>,
     ) -> Result<()> {
         let index = self.ensure_profile(profile_name);
-        // Raw driver model: a create whose exe-only file name is already owned
-        // by a DIFFERENT profile fails with NVAPI_EXECUTABLE_ALREADY_IN_USE
-        // (-137) even when the incoming name is a full path.
-        let exe_only = exe_only_file_name(executable);
-        let owner = self.store.iter().position(|profile| {
-            profile
-                .applications
-                .iter()
-                .any(|application| application.name.eq_ignore_ascii_case(&exe_only))
-        });
-        if let Some(owner) = owner
-            && owner != index
-        {
-            // Upstream MitigateNvapiAlreadyInUseBug parity: move the entry into
-            // this profile and re-create it in the other one best effort.
-            self.store[owner]
-                .applications
-                .retain(|application| !application.name.eq_ignore_ascii_case(&exe_only));
-            self.push_application(index, executable, find_file);
-            self.push_application(owner, &exe_only, None);
-        } else {
-            self.push_application(index, executable, find_file);
-        }
+        programs::add(self, index, &Program::new(executable, find_file))?;
         self.regenerate_persisted_text();
         Ok(())
     }
 
-    fn delete_application(&mut self, profile_name: &str, executable: &str) -> Result<()> {
+    fn delete_application(&mut self, profile_name: &str, program: &Program) -> Result<()> {
         if let Some(index) = self.profile_index_by_name(profile_name) {
-            self.store[index]
-                .applications
-                .retain(|application| !application.name.eq_ignore_ascii_case(executable));
+            self.delete(index, program)?;
         }
         self.regenerate_persisted_text();
         Ok(())
@@ -717,14 +667,50 @@ fn io_error(error: std::io::Error) -> NvApiError {
     NvApiError::Io(error.to_string())
 }
 
-/// The bare executable file name of a full path (upstream `Path.GetFileName`),
-/// used by the already-in-use mitigation.
-fn exe_only_file_name(executable: &str) -> String {
-    executable
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(executable)
-        .to_owned()
+/// The rules that the driver was seen to follow, see `programs`.
+impl Database for MockNvApi {
+    type Profile = usize;
+
+    fn programs(&mut self, profile: usize) -> Result<Vec<Application>> {
+        Ok(self.store[profile].applications.clone())
+    }
+
+    fn create(&mut self, profile: usize, program: &Program) -> Result<bool> {
+        let find_file = program.find_file.as_deref().unwrap_or_default();
+        let in_use = self.store.iter().any(|owner| {
+            let mut entries = owner.applications.iter();
+            entries.any(|entry| program.is(entry) || Program::of(entry).covers(program))
+        });
+        if !in_use {
+            let mut entry = app(&program.name);
+            entry.file_in_folder = find_file.to_owned();
+            // The driver lists the newest first.
+            self.store[profile].applications.insert(0, entry);
+        }
+        Ok(!in_use)
+    }
+
+    fn delete(&mut self, profile: usize, program: &Program) -> Result<()> {
+        let entries = &mut self.store[profile].applications;
+        match entries.iter().position(|entry| program.is(entry)) {
+            Some(index) => {
+                entries.remove(index);
+                Ok(())
+            }
+            None => Err(NvApiError::ProgramNotFound(program.name.clone())),
+        }
+    }
+
+    fn owner(&mut self, program: &str) -> Result<Option<(usize, String)>> {
+        let wanted = Program::new(program, None);
+        let covering = |entry: &Application| Program::of(entry).covers(&wanted);
+        // An exact name counts more than a wildcard.
+        let exact = |profile: &MockProfile| profile.applications.iter().any(|e| wanted.is(e));
+        let any = |profile: &MockProfile| profile.applications.iter().any(covering);
+        let owner = self.store.iter().position(exact);
+        let owner = owner.or_else(|| self.store.iter().position(any));
+        Ok(owner.map(|index| (index, self.store[index].name.clone())))
+    }
 }
 
 impl MockNvApi {
@@ -735,19 +721,34 @@ impl MockNvApi {
         }
     }
 
+    /// The value that NVIDIA gave to a setting of this profile.
+    fn predefined_value(&self, profile: usize, id: u32) -> Option<SettingValue> {
+        let state = self.store[profile].settings.get(&id)?;
+        state
+            .predefined_valid
+            .then(|| state.predefined_value.clone())
+    }
+
+    /// Like DRS_RestoreProfileDefaultSetting.
+    fn reset_setting(&mut self, profile: usize, id: u32) {
+        let predefined = self.predefined_value(profile, id);
+        let settings = &mut self.store[profile].settings;
+        match (predefined, settings.get_mut(&id)) {
+            (Some(value), Some(state)) => {
+                state.current_value = value;
+                state.current_is_predefined = true;
+            }
+            _ => {
+                settings.remove(&id);
+            }
+        }
+    }
+
     /// The seeded predefined profile carrying the reserved global name models
     /// the driver's current global profile.
     fn current_global_profile_index(&self) -> Option<usize> {
         self.profile_index_by_name(GLOBAL_NAME)
             .filter(|&index| self.store[index].predefined)
-    }
-
-    fn push_application(&mut self, index: usize, executable: &str, find_file: Option<&str>) {
-        let mut new_application = app(executable);
-        if let Some(find_file) = find_file {
-            new_application.file_in_folder = find_file.to_owned();
-        }
-        self.store[index].applications.push(new_application);
     }
 
     fn load_from_text(&mut self, text: &str) {

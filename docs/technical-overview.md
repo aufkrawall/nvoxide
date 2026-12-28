@@ -54,6 +54,9 @@ sources.
   predefined values; plus export of all customized profiles and NVIDIA
   text-format import/export.
 * Restore of single/all profiles, create/delete of custom profiles.
+* Programs of a profile (`src/programs.rs`): the driver refuses an entry that a more general one, such as
+  `game.exe` or `g*.exe`, already covers in any profile. More general entries are therefore taken out for a
+  moment and put back, within one session that is saved only as a whole.
 * DLSS `${DlssVersion}`-style placeholders resolved from NGX config.
 * Persistent favorites, filter options, source selections, themes, density,
   update channel and import/export preferences via

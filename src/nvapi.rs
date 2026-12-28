@@ -6,7 +6,7 @@
 
 use thiserror::Error;
 
-use crate::meta::ScannedSettingCache;
+use crate::{meta::ScannedSettingCache, programs::Conflict};
 
 #[cfg(target_os = "windows")]
 mod api;
@@ -48,6 +48,12 @@ pub enum NvApiError {
     SettingNeedsElevation { setting_id: u32, status: i32 },
     #[error("profile not found: {0}")]
     ProfileNotFound(String),
+    #[error(
+        "{0}. Add it with its full path or with a file from its folder, or remove it there first"
+    )]
+    ProgramInUse(Conflict),
+    #[error("the profile does not contain {0}")]
+    ProgramNotFound(String),
     #[error("the current global driver profile cannot be deleted")]
     GlobalProfileUndeletable,
     #[error("{source} while writing setting 0x{setting_id:08X}")]

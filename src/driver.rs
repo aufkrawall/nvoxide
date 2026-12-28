@@ -15,8 +15,9 @@ use eframe::egui;
 use crate::{
     meta::DriverMetaEntry,
     model::{ProfileData, ProfileEdits, ProfileSummary},
-    nip::{NipImportMode, NipProfiles, profile_to_nip},
+    nip::{ImportReport, NipImportMode, NipProfiles, profile_to_nip},
     nvapi::{NvApiError, Result as NvResult, ScanOutput},
+    programs::Program,
 };
 
 /// Storage abstraction implemented by the real NVAPI binding (`nvapi::NvApi`) and
@@ -31,7 +32,8 @@ pub trait Backend {
     /// known setting id is queried rather than only the profile's own entries.
     fn profile(&mut self, name: &str, resolve_ids: &[u32]) -> NvResult<ProfileData>;
     fn apply_edits(&mut self, profile: &str, edits: &ProfileEdits) -> NvResult<()>;
-    fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode) -> NvResult<()>;
+    fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode)
+    -> NvResult<ImportReport>;
     fn restore_profile(&mut self, profile: &str) -> NvResult<()>;
     fn restore_all(&mut self) -> NvResult<()>;
     fn create_profile(&mut self, name: &str) -> NvResult<()>;
@@ -42,7 +44,7 @@ pub trait Backend {
         executable: &str,
         find_file: Option<&str>,
     ) -> NvResult<()>;
-    fn delete_application(&mut self, profile: &str, executable: &str) -> NvResult<()>;
+    fn delete_application(&mut self, profile: &str, program: &Program) -> NvResult<()>;
     fn save_text(&mut self, path: &std::path::Path) -> NvResult<()>;
     fn load_text(&mut self, path: &std::path::Path) -> NvResult<()>;
     fn available_setting_ids(&mut self) -> NvResult<Vec<u32>>;
@@ -95,7 +97,7 @@ pub enum DriverCommand {
     },
     DeleteApplication {
         profile: String,
-        executable: String,
+        program: Program,
     },
     ImportNip {
         paths: Vec<PathBuf>,
@@ -140,6 +142,8 @@ pub enum DriverEvent {
     Profiles(Vec<ProfileSummary>),
     ProfileLoaded(ProfileData),
     Done(String),
+    /// Something that `Done` could not do. Unlike an `Error`, the rest is done.
+    Incomplete(String),
     Error(String),
     /// Live progress of a modified-profile scan (0–100).
     ScanProgress(u32),
@@ -366,30 +370,26 @@ fn worker(
                         format!("Added {executable}"),
                     )
                 }
-                DriverCommand::DeleteApplication {
-                    profile,
-                    executable,
-                } => {
-                    let mutation = |backend: &mut dyn Backend| {
-                        backend.delete_application(&profile, &executable)
-                    };
+                DriverCommand::DeleteApplication { profile, program } => {
+                    let mutation =
+                        |backend: &mut dyn Backend| backend.delete_application(&profile, &program);
                     mutate_then_reload(
                         backend,
                         &profile,
                         &last_resolve_ids,
                         mutation,
-                        format!("Removed {executable}"),
+                        format!("Removed {}", program.name),
                     )
                 }
                 DriverCommand::ImportNip { paths, mode } => (|| {
                     let profiles = NipProfiles::merge_files(&paths)?;
-                    backend
+                    let report = backend
                         .import_nip(&profiles, mode)
                         .map_err(|e| e.to_string())?;
-                    Ok(Some(DriverEvent::Done(format!(
-                        "Imported {} profile(s)",
-                        profiles.profiles.len()
-                    ))))
+                    send_event(DriverEvent::Done(report.summary(profiles.profiles.len())));
+                    let conflicts = report.conflicts;
+                    Ok((!conflicts.is_empty())
+                        .then(|| DriverEvent::Incomplete(conflicts.join("\n"))))
                 })(),
                 DriverCommand::ExportNip {
                     profiles,

@@ -3,7 +3,10 @@ use std::{collections::HashMap, fs, io::Write, path::Path};
 use quick_xml::{de::from_str, se::to_string};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ProfileData, SettingType, SettingValue};
+use crate::{
+    model::{ProfileData, SettingType, SettingValue},
+    programs::Conflict,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename = "ArrayOfProfile")]
@@ -120,7 +123,30 @@ impl NipProfiles {
     pub fn read(path: &Path) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = normalize_xml_to_utf8(&raw)?;
-        from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        let profiles: Self = from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // The parser accepts any other XML file as one without profiles.
+        if profiles.profiles.is_empty() && !text.contains("<ArrayOfProfile") {
+            return Err(format!("{}: contains no profiles", path.display()));
+        }
+        Ok(profiles)
+    }
+
+    /// Finds what would end an import in the middle. Call it before the first change.
+    pub fn validate(&self) -> Result<(), String> {
+        for profile in &self.profiles {
+            if profile.profile_name.is_empty() {
+                return Err("a profile in the file has no name".into());
+            }
+            for setting in &profile.settings.items {
+                nip_setting_value(setting).map_err(|error| {
+                    format!(
+                        "profile '{}', setting 0x{:08X} ({}): {error}",
+                        profile.profile_name, setting.setting_id, setting.setting_name_info
+                    )
+                })?;
+            }
+        }
+        Ok(())
     }
 
     pub fn write_utf16(&self, path: &Path) -> Result<(), String> {
@@ -140,7 +166,8 @@ impl NipProfiles {
         for path in paths {
             let parsed = Self::read(path)?;
             for profile in parsed.profiles {
-                let key = profile.profile_name.to_lowercase();
+                // The driver has profiles whose names differ only in upper and lower case.
+                let key = profile.profile_name.clone();
                 if let Some(index) = profile_index.get(&key).copied() {
                     merge_profile(&mut output[index], profile);
                 } else {
@@ -199,18 +226,47 @@ pub fn profile_to_nip(profile: &ProfileData, include_predefined: bool) -> NipPro
     }
 }
 
-pub fn nip_setting_value(setting: &NipSetting) -> Result<SettingValue, String> {
-    SettingValue::from_export(setting.value_type.into(), &setting.setting_value)
+/// What an import could not do. Everything else was imported.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    /// One text for each program that belongs to another profile.
+    pub conflicts: Vec<String>,
+    /// New profiles that were left out, because none of their programs could be added.
+    pub refused_profiles: usize,
+    /// Settings that this driver does not have.
+    pub unknown_settings: usize,
+    /// Settings that need administrator rights.
+    pub restricted_settings: usize,
 }
 
-pub fn find_file_for<'a>(profile: &'a NipProfile, app: &str) -> Option<&'a str> {
-    profile
-        .executable_find_files
-        .items
-        .iter()
-        .find(|entry| entry.executable.eq_ignore_ascii_case(app))
-        .map(|entry| entry.find_file.as_str())
-        .filter(|value| !value.is_empty())
+impl ImportReport {
+    /// Without a program, a new profile would have no effect; then `refused` is true.
+    pub fn add_conflicts(&mut self, profile: &str, conflicts: &[Conflict], refused: bool) {
+        let what = if refused { " was not imported" } else { "" };
+        self.refused_profiles += usize::from(refused);
+        let texts = conflicts
+            .iter()
+            .map(|conflict| format!("{profile}{what}: {conflict}"));
+        self.conflicts.extend(texts);
+    }
+
+    pub fn summary(&self, profiles: usize) -> String {
+        let imported = profiles - self.refused_profiles;
+        let mut text = format!("Imported {imported} profile(s)");
+        for (count, reason) in [
+            (self.unknown_settings, "this driver does not have them"),
+            (self.restricted_settings, "they need administrator rights"),
+        ] {
+            if count > 0 {
+                text.push_str(&format!(", skipped {count} setting(s): {reason}"));
+            }
+        }
+        text
+    }
+}
+
+pub fn nip_setting_value(setting: &NipSetting) -> Result<SettingValue, String> {
+    SettingValue::from_export(setting.value_type.into(), &setting.setting_value)
 }
 
 fn merge_profile(target: &mut NipProfile, source: NipProfile) {
@@ -435,5 +491,106 @@ mod tests {
             "temp file must be cleaned up"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn read_bytes(name: &str, bytes: &[u8]) -> Result<NipProfiles, String> {
+        let path = std::env::temp_dir().join(format!("npi-{name}-{}.nip", std::process::id()));
+        fs::write(&path, bytes).expect("write");
+        let read = NipProfiles::read(&path);
+        fs::remove_file(&path).expect("remove");
+        read
+    }
+
+    /// The layout that the original writes.
+    const ORIGINAL: &str = "<?xml version=\"1.0\" encoding=\"utf-16\"?>\r\n<ArrayOfProfile>\r\n  <Profile>\r\n    <ProfileName>Game</ProfileName>\r\n    <Executeables>\r\n      <string>a.exe</string>\r\n    </Executeables>\r\n    <Settings>\r\n      <ProfileSetting>\r\n        <SettingNameInfo />\r\n        <SettingID>1</SettingID>\r\n        <SettingValue>2</SettingValue>\r\n        <ValueType>Dword</ValueType>\r\n      </ProfileSetting>\r\n    </Settings>\r\n    <ExecutableFindFiles />\r\n  </Profile>\r\n</ArrayOfProfile>";
+
+    #[test]
+    fn damaged_files_are_refused_as_a_whole() {
+        assert!(read_bytes("whole", ORIGINAL.as_bytes()).is_ok());
+        let content = ORIGINAL.find("<ArrayOfProfile>").expect("root");
+        for length in content..ORIGINAL.len() {
+            let cut = read_bytes("cut", &ORIGINAL.as_bytes()[..length]);
+            assert!(cut.is_err(), "cut at {length}: {cut:?}");
+        }
+        for (name, text) in [
+            ("empty", ""),
+            ("text", "hello"),
+            ("page", "<!DOCTYPE html><html><body>404</body></html>"),
+            (
+                "catalog",
+                "<CustomSettingNames><Settings/></CustomSettingNames>",
+            ),
+            (
+                "entity",
+                "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///C:/Windows/win.ini\">]><ArrayOfProfile><Profile><ProfileName>&x;</ProfileName></Profile></ArrayOfProfile>",
+            ),
+        ] {
+            let read = read_bytes(name, text.as_bytes());
+            assert!(read.is_err(), "{name}: {read:?}");
+        }
+        assert!(read_bytes("nothing", b"<ArrayOfProfile/>").is_ok());
+    }
+
+    #[test]
+    fn unusual_text_survives_a_file() {
+        for text in [
+            " a  b ",
+            "a\r\nb",
+            "\t",
+            "]]>",
+            "&amp;<>\"'",
+            "ä 漢 \u{1F3AE}",
+        ] {
+            let profiles = NipProfiles {
+                profiles: vec![NipProfile {
+                    profile_name: text.into(),
+                    executables: NipExecutables {
+                        items: vec![text.into()],
+                    },
+                    settings: NipSettings {
+                        items: vec![NipSetting {
+                            setting_value: text.into(),
+                            value_type: NipValueType::String,
+                            ..NipSetting::default()
+                        }],
+                    },
+                    executable_find_files: NipFindFiles {
+                        items: vec![NipFindFile {
+                            executable: text.into(),
+                            find_file: text.into(),
+                        }],
+                    },
+                }],
+            };
+            let path = std::env::temp_dir().join(format!("npi-odd-{}.nip", std::process::id()));
+            profiles.write_utf16(&path).expect("write");
+            let read = NipProfiles::read(&path).expect("read");
+            fs::remove_file(&path).expect("remove");
+            assert_eq!(format!("{read:?}"), format!("{profiles:?}"));
+        }
+    }
+
+    /// Regression: they were merged into one, so the first got the settings of the last.
+    #[test]
+    fn names_that_differ_in_case_are_different_profiles() {
+        let path = std::env::temp_dir().join(format!("npi-case-{}.nip", std::process::id()));
+        let named = |name: &str| NipProfile {
+            profile_name: name.into(),
+            ..NipProfile::default()
+        };
+        let profiles = vec![named("Kenshi"), named("kenshi"), named("Kenshi")];
+        NipProfiles { profiles }.write_utf16(&path).expect("write");
+        let merged = NipProfiles::merge_files(std::slice::from_ref(&path)).expect("read");
+        fs::remove_file(&path).expect("remove");
+        let names: Vec<_> = merged.profiles.iter().map(|p| &p.profile_name).collect();
+        assert_eq!(names, ["Kenshi", "kenshi"]);
+    }
+
+    #[test]
+    fn a_profile_without_a_name_is_refused_before_any_change() {
+        let profiles = NipProfiles {
+            profiles: vec![NipProfile::default()],
+        };
+        assert!(profiles.validate().is_err());
     }
 }

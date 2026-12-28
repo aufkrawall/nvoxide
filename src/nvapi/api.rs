@@ -11,8 +11,8 @@ use super::{
     NvApiError, Result, ScanOutput,
     dump::Dump,
     ffi::{
-        Driver, NVAPI_EXECUTABLE_ALREADY_IN_USE, NVAPI_SETTING_NOT_FOUND,
-        NVAPI_SETTING_NOT_REGISTERED, NVAPI_UNICODE_STRING_MAX, NvProfile, NvSetting,
+        Driver, NVAPI_EXECUTABLE_ALREADY_IN_USE, NVAPI_INVALID_USER_PRIVILEGE,
+        NVAPI_SETTING_NOT_FOUND, NVAPI_UNICODE_STRING_MAX, NvApplicationV4, NvProfile, NvSetting,
         NvSettingValue, Profile, Session, VALUE_RAW_SIZE, WideName, check,
     },
 };
@@ -26,7 +26,8 @@ use crate::{
         Application, ProfileData, ProfileEdits, ProfileSummary, SettingEdit, SettingLocation,
         SettingState, SettingType, SettingValue,
     },
-    nip::{NipImportMode, NipProfile, NipProfiles, find_file_for, nip_setting_value},
+    nip::{ImportReport, NipImportMode, NipProfile, NipProfiles, nip_setting_value},
+    programs::{self, Database, Program},
     win32,
 };
 
@@ -41,6 +42,10 @@ pub struct NvApi {
     /// Captured once at construction; the driver gates legacy-setting writes
     /// on the process token, so errors can explain the actual remedy.
     elevated: bool,
+    /// Keeps changes in the session instead of saving them, so tests can try everything on
+    /// a real driver without changing it.
+    #[cfg(test)]
+    simulated: bool,
 }
 
 struct LoadedSession {
@@ -98,6 +103,8 @@ impl NvApi {
             names: Vec::new(),
             internal_settings: InternalSettingMap::default(),
             elevated: crate::elevation::is_elevated(),
+            #[cfg(test)]
+            simulated: false,
         };
         // Without the export, names are listed one by one and encrypted values stay as
         // they are.
@@ -118,9 +125,15 @@ impl NvApi {
     /// after a success the next reader shall see what the driver has really stored.
     fn change(&mut self, change: impl FnOnce(&Self, &mut Session) -> Result<bool>) -> Result<()> {
         self.session()?;
-        let mut session = self.session.take().expect("just loaded").session;
-        if change(self, &mut session)? {
-            session.save()?;
+        let mut loaded = self.session.take().expect("just loaded");
+        let changed = change(self, &mut loaded.session)?;
+        #[cfg(test)]
+        if self.simulated {
+            self.session = Some(loaded);
+            return Ok(());
+        }
+        if changed {
+            loaded.session.save()?;
         }
         Ok(())
     }
@@ -135,7 +148,7 @@ impl NvApi {
     ) -> Result<()> {
         let status =
             session.set_setting(profile, id, type_to_raw(ty), &value_to_raw(ty, value)?)?;
-        if status == NVAPI_SETTING_NOT_FOUND || status == NVAPI_SETTING_NOT_REGISTERED {
+        if status == NVAPI_SETTING_NOT_FOUND || status == NVAPI_INVALID_USER_PRIVILEGE {
             // The driver does not accept this setting id. When unelevated that
             // is usually the process-token gate on legacy settings (verified:
             // the very same writes succeed once elevated); elevated it means
@@ -160,42 +173,30 @@ impl NvApi {
         session: &mut Session,
         profile: &NipProfile,
         mode: NipImportMode,
+        report: &mut ImportReport,
     ) -> Result<()> {
         let name = wide(&profile.profile_name)?;
-        let handle = match session.find_profile(as_name(&name)?)? {
+        let existing = session.find_profile(as_name(&name)?)?;
+        let handle = match existing {
             Some(handle) => handle,
             None => session.create_profile(as_name(&name)?)?,
         };
-
-        let existing = applications(session, handle)?;
-        if mode == NipImportMode::Replace {
-            let wanted = &profile.executables.items;
-            for app in &existing {
-                if !wanted
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&app.name))
-                {
-                    session.delete_application(handle, as_name(&wide(&app.name)?)?)?;
-                }
-            }
-        }
-        for name in &profile.executables.items {
-            if !existing
-                .iter()
-                .any(|app| app.name.eq_ignore_ascii_case(name))
-            {
-                let status =
-                    create_application(session, handle, name, find_file_for(profile, name))?;
-                check(status, "DRS_CreateApplication")?;
-            }
+        let replace = mode == NipImportMode::Replace;
+        let conflicts = programs::import(session, handle, profile, replace)?;
+        let without_effect = existing.is_none()
+            && !conflicts.is_empty()
+            && applications(session, handle)?.is_empty();
+        report.add_conflicts(&profile.profile_name, &conflicts, without_effect);
+        if without_effect {
+            return session.delete_profile(handle);
         }
 
-        if mode == NipImportMode::Replace {
+        if replace {
             let wanted = &profile.settings.items;
             for setting in self.own_settings(session, handle, &profile.profile_name)? {
                 if setting.customized() && !wanted.iter().any(|item| item.setting_id == setting.id)
                 {
-                    delete_setting(session, handle, setting.id)?;
+                    reset_setting(session, handle, setting.id)?;
                 }
             }
         }
@@ -205,10 +206,8 @@ impl NvApi {
             match self.set_setting(session, handle, setting.setting_id, ty, &value) {
                 // Skip settings the running driver does not accept right now
                 // (removed from the driver, or the process runs unelevated).
-                Err(
-                    NvApiError::SettingUnsupported { .. }
-                    | NvApiError::SettingNeedsElevation { .. },
-                ) => {}
+                Err(NvApiError::SettingUnsupported { .. }) => report.unknown_settings += 1,
+                Err(NvApiError::SettingNeedsElevation { .. }) => report.restricted_settings += 1,
                 result => result?,
             }
         }
@@ -380,7 +379,7 @@ impl Backend for NvApi {
                             source: Box::new(error),
                         })?,
                     SettingEdit::Reset => {
-                        delete_setting(session, handle, id)?;
+                        reset_setting(session, handle, id)?;
                     }
                 }
             }
@@ -388,27 +387,16 @@ impl Backend for NvApi {
         })
     }
 
-    fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode) -> Result<()> {
-        // Pre-validate every setting of every profile before touching the
-        // driver: one unparsable value must not abort the import after
-        // Replace-mode deletions already happened, and the error must name
-        // the offending profile and setting.
-        for profile in &profiles.profiles {
-            for setting in &profile.settings.items {
-                if let Err(error) = nip_setting_value(setting) {
-                    return Err(NvApiError::InvalidValue(format!(
-                        "profile '{}', setting 0x{:08X} ({}): {error}",
-                        profile.profile_name, setting.setting_id, setting.setting_name_info
-                    )));
-                }
-            }
-        }
+    fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode) -> Result<ImportReport> {
+        let mut report = ImportReport::default();
+        profiles.validate().map_err(NvApiError::InvalidValue)?;
         self.change(|api, session| {
             for profile in &profiles.profiles {
-                api.import_profile(session, profile, mode)?;
+                api.import_profile(session, profile, mode, &mut report)?;
             }
             Ok(true)
-        })
+        })?;
+        Ok(report)
     }
 
     fn restore_profile(&mut self, profile: &str) -> Result<()> {
@@ -426,7 +414,8 @@ impl Backend for NvApi {
             let mut removed = false;
             for setting in api.own_settings(session, handle, profile)? {
                 if setting.location == SettingLocation::CurrentProfile {
-                    removed |= delete_setting(session, handle, setting.id)?;
+                    let status = session.delete_setting(handle, setting.id)?;
+                    removed |= was_present(status, "DRS_DeleteProfileSetting")?;
                 }
             }
             Ok(removed)
@@ -456,7 +445,7 @@ impl Backend for NvApi {
                 return Err(NvApiError::GlobalProfileUndeletable);
             }
             for app in applications(session, handle)? {
-                session.delete_application(handle, as_name(&wide(&app.name)?)?)?;
+                session.delete(handle, &Program::of(&app))?;
             }
             session.delete_profile(handle)?;
             Ok(true)
@@ -471,23 +460,14 @@ impl Backend for NvApi {
     ) -> Result<()> {
         self.change(|_, session| {
             let handle = find_profile(session, profile)?;
-            let status = create_application(session, handle, name, find_file)?;
-            if status == NVAPI_EXECUTABLE_ALREADY_IN_USE
-                && mitigate_already_in_use(session, handle, name, find_file)?
-            {
-                return Ok(true);
-            }
-            check(status, "DRS_CreateApplication")?;
-            Ok(true)
+            programs::add(session, handle, &Program::new(name, find_file)).map(|()| true)
         })
     }
 
-    fn delete_application(&mut self, profile: &str, name: &str) -> Result<()> {
-        let name = wide(name)?;
+    fn delete_application(&mut self, profile: &str, program: &Program) -> Result<()> {
         self.change(|_, session| {
             let handle = find_profile(session, profile)?;
-            session.delete_application(handle, as_name(&name)?)?;
-            Ok(true)
+            session.delete(handle, program).map(|()| true)
         })
     }
 
@@ -501,6 +481,12 @@ impl Backend for NvApi {
         self.session = None;
         let mut session = Session::new(&self.driver)?;
         session.load_file(as_name(&path)?)?;
+        #[cfg(test)]
+        if self.simulated {
+            let state = DatabaseState::read();
+            self.session = Some(LoadedSession { session, state });
+            return Ok(());
+        }
         session.save()
     }
 
@@ -678,90 +664,71 @@ fn find_profile(session: &Session, name: &str) -> Result<Profile> {
 
 fn applications(session: &mut Session, profile: Profile) -> Result<Vec<Application>> {
     let mut output = Vec::new();
-    session.for_each_application(profile, |app| {
-        output.push(Application {
-            name: wide_to_string(&app.app_name),
-            friendly_name: wide_to_string(&app.user_friendly_name),
-            launcher: wide_to_string(&app.launcher),
-            file_in_folder: wide_to_string(&app.file_in_folder),
-            command_line: wide_to_string(&app.command_line),
-            predefined: app.is_predefined != 0,
-            metro: app.bitvector1 & 1 != 0,
-            command_line_app: app.bitvector1 & 2 != 0,
-        });
-    })?;
+    session.for_each_application(profile, |raw| output.push(application(raw)))?;
     Ok(output)
 }
 
-/// Returns the driver's status, because "already in use" can be handled.
-fn create_application(
-    session: &mut Session,
-    profile: Profile,
-    name: &str,
-    find_file: Option<&str>,
-) -> Result<i32> {
-    let find_file = find_file.map(wide).transpose()?;
-    let find_file = find_file.as_deref().map(as_name).transpose()?;
-    session.create_application(profile, as_name(&wide(name)?)?, find_file)
+fn application(raw: &NvApplicationV4) -> Application {
+    Application {
+        name: wide_to_string(&raw.app_name),
+        friendly_name: wide_to_string(&raw.user_friendly_name),
+        launcher: wide_to_string(&raw.launcher),
+        file_in_folder: wide_to_string(&raw.file_in_folder),
+        command_line: wide_to_string(&raw.command_line),
+        predefined: raw.is_predefined != 0,
+        metro: raw.bitvector1 & 1 != 0,
+        command_line_app: raw.bitvector1 & 2 != 0,
+    }
 }
 
-/// Port of `DrsSettingsServiceBase.MitigateNvapiAlreadyInUseBug`: the
-/// driver rejects a full-path name with NVAPI_EXECUTABLE_ALREADY_IN_USE
-/// when another profile already owns the bare executable name. The
-/// entry is moved into this profile and re-created in the other one
-/// best effort. Returns whether the workaround applied.
-fn mitigate_already_in_use(
-    session: &mut Session,
-    profile: Profile,
-    name: &str,
-    find_file: Option<&str>,
-) -> Result<bool> {
-    // Upstream uses `Path.GetFileName`.
-    let file_name = name.rsplit(['\\', '/']).next().unwrap_or(name);
-    let Some(owner) = owner_of_application(session, file_name)?.filter(|owner| *owner != profile)
-    else {
-        return Ok(false);
-    };
-    session.delete_application(owner, as_name(&wide(file_name)?)?)?;
-    check(
-        create_application(session, profile, name, find_file)?,
-        "DRS_CreateApplication",
-    )?;
-    // Best-effort restore of the moved entry; its failure must not
-    // fail the whole operation (upstream ignores it as well).
-    let _ = create_application(session, owner, file_name, None);
-    Ok(true)
-}
+impl Database for Session {
+    type Profile = Profile;
 
-/// The profile that contains an application with exactly this name.
-fn owner_of_application(session: &mut Session, name: &str) -> Result<Option<Profile>> {
-    for index in 0..session.profile_count()? {
-        let Some(profile) = session.profile_at(index)? else {
-            break;
-        };
-        // One unreadable profile must not abort the search.
-        let Ok(applications) = applications(session, profile) else {
-            continue;
-        };
-        if applications
-            .iter()
-            .any(|app| app.name.eq_ignore_ascii_case(name))
-        {
-            return Ok(Some(profile));
+    fn programs(&mut self, profile: Profile) -> Result<Vec<Application>> {
+        applications(self, profile)
+    }
+
+    fn create(&mut self, profile: Profile, program: &Program) -> Result<bool> {
+        let find_file = program.find_file.as_deref().map(wide).transpose()?;
+        let find_file = find_file.as_deref().map(as_name).transpose()?;
+        let status =
+            self.create_application(profile, as_name(&wide(&program.name)?)?, find_file)?;
+        if status == NVAPI_EXECUTABLE_ALREADY_IN_USE {
+            return Ok(false);
+        }
+        check(status, "DRS_CreateApplication").map(|()| true)
+    }
+
+    fn delete(&mut self, profile: Profile, program: &Program) -> Result<()> {
+        let found = self.delete_application(profile, |raw| program.is(&application(raw)))?;
+        if found {
+            Ok(())
+        } else {
+            Err(NvApiError::ProgramNotFound(program.name.clone()))
         }
     }
-    Ok(None)
+
+    fn owner(&mut self, program: &str) -> Result<Option<(Profile, String)>> {
+        let Some(owner) = self.find_application(as_name(&wide(program)?)?)? else {
+            return Ok(None);
+        };
+        let name = wide_to_string(&self.info(owner)?.profile_name);
+        Ok(Some((owner, name)))
+    }
 }
 
-/// Returns whether there was something to delete. Settings the running driver no longer
-/// exposes count as absent.
-fn delete_setting(session: &mut Session, profile: Profile, id: u32) -> Result<bool> {
-    let status = session.delete_setting(profile, id)?;
-    if status == NVAPI_SETTING_NOT_FOUND || status == NVAPI_SETTING_NOT_REGISTERED {
+/// Gives a setting the value of NVIDIA back, or removes it if there is none.
+fn reset_setting(session: &mut Session, profile: Profile, id: u32) -> Result<bool> {
+    let status = session.restore_setting(profile, id)?;
+    was_present(status, "DRS_RestoreProfileDefaultSetting")
+}
+
+/// Settings the running driver no longer exposes count as absent.
+fn was_present(status: i32, operation: &'static str) -> Result<bool> {
+    if status == NVAPI_SETTING_NOT_FOUND || status == NVAPI_INVALID_USER_PRIVILEGE {
         return Ok(false);
     }
-    check(status, "DRS_DeleteProfileSetting")?;
-    Ok(true)
+    check(status, operation).map(|()| true)
 }
 
 /// Adds one observed predefined value (AddScannedSettingToCache).
@@ -1076,3 +1043,6 @@ mod tests {
         assert!(wide("a\0b").is_err());
     }
 }
+
+#[cfg(test)]
+mod simulation;

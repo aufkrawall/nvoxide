@@ -62,7 +62,7 @@ pub(crate) enum Confirmation {
     DeleteProfile(String),
     RemoveApplication {
         profile: String,
-        key: String,
+        program: crate::programs::Program,
     },
     ImportPrompt {
         paths: Vec<PathBuf>,
@@ -125,6 +125,8 @@ pub struct InspectorApp {
     create_profile_open: bool,
     new_profile_name: String,
     add_application_open: bool,
+    /// What the last import could not do, shown until it is closed.
+    pub(crate) import_problems: Option<String>,
     new_application: NewApplication,
     /// One-shot focus request for the dialog text field; set when the dialog
     /// opens, consumed on the first frame so Tab navigation keeps working.
@@ -608,6 +610,7 @@ impl InspectorApp {
             create_profile_open: false,
             new_profile_name: String::new(),
             add_application_open: false,
+            import_problems: None,
             dialog_focus_requested: false,
             new_application: NewApplication::default(),
             new_find_file: String::new(),
@@ -845,6 +848,7 @@ impl InspectorApp {
                             .send(DriverCommand::LoadProfile { name, resolve_ids });
                     }
                 }
+                DriverEvent::Incomplete(message) => self.import_problems = Some(message),
                 DriverEvent::Error(message) => {
                     self.status_note = "Operation failed".into();
                     self.show_snackbar(message.clone(), "Error");
@@ -1048,6 +1052,7 @@ impl InspectorApp {
             || self.value_menu.is_some();
         let modal_open = self.create_profile_open
             || self.add_application_open
+            || self.import_problems.is_some()
             || self.about_open
             || self.bit_editor.is_some()
             || !self.confirmations.is_empty();
@@ -1914,10 +1919,10 @@ impl InspectorApp {
                 self.retire_profile();
                 self.selected_profile.clear();
             }
-            Confirmation::RemoveApplication { profile, key } => {
+            Confirmation::RemoveApplication { profile, program } => {
                 self.driver.send(DriverCommand::DeleteApplication {
                     profile: profile.clone(),
-                    executable: key.clone(),
+                    program: program.clone(),
                 });
             }
             Confirmation::ImportPrompt { .. } => {}

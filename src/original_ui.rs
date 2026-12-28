@@ -275,6 +275,24 @@ pub(crate) fn apply_upstream_theme_by_name(ctx: egui::Context, theme: &str) {
     apply_upstream_theme(ctx, theme, Density::current());
 }
 
+/// For small windows without the user's settings: the theme that Windows uses. `applied`
+/// remembers it between frames.
+pub(crate) fn follow_system_theme(
+    ctx: &egui::Context,
+    applied: &mut Option<egui::Theme>,
+) -> NpiTheme {
+    let wanted = ctx.system_theme().unwrap_or(egui::Theme::Dark);
+    let name = match wanted {
+        egui::Theme::Dark => "DarkTheme.xaml",
+        egui::Theme::Light => "CleanWhiteTheme.xaml",
+    };
+    if *applied != Some(wanted) {
+        apply_upstream_theme(ctx.clone(), name, Density::Modern);
+        *applied = Some(wanted);
+    }
+    NpiTheme::by_name(name)
+}
+
 /// Same as `apply_upstream_theme_by_name` but with an explicit density, used
 /// when the caller already holds the settings (avoids re-reading the file).
 pub(crate) fn apply_upstream_theme(ctx: egui::Context, theme: &str, density: Density) {
@@ -584,6 +602,10 @@ impl OriginalInspectorApp {
 }
 
 impl eframe::App for OriginalInspectorApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.inner.poll_later_starts(ctx);
+    }
+
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
         crate::startup_trace::mark("first frame begins");

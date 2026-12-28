@@ -742,25 +742,9 @@ impl InspectorApp {
         }
     }
 
-    fn poll_driver(&mut self, ctx: &egui::Context) {
-        // HOOK (single-instance wake-up): register the UI context with the IPC
-        // listener so a forwarded payload arriving while the window sits idle
-        // can request a repaint (the event loop runs reactively and would
-        // otherwise never see the message). `poll_driver` is the first
-        // per-frame call and repeats are free thanks to the `OnceLock`.
-        single_instance::set_ui_context(ctx.clone());
-
-        // .nip files handed over on the command line / by secondary instances
-        // are queued behind the import prompt.
-        if !self.pending_imports.is_empty() {
-            for pending in std::mem::take(&mut self.pending_imports) {
-                self.confirmations.push_back(Confirmation::ImportPrompt {
-                    paths: pending.paths,
-                    suggested: pending.suggested,
-                });
-            }
-        }
-
+    /// Takes what later starts of nvoxide hand over. Must also run while the window is
+    /// minimized, when nothing is drawn.
+    pub(crate) fn poll_later_starts(&mut self, ctx: &egui::Context) {
         // Imports handed over by secondary instances arrive here. They reach the
         // same confirmation prompt as the local command line and drag&drop, so a
         // forwarded payload can never rewrite driver profiles unattended — this
@@ -768,6 +752,9 @@ impl InspectorApp {
         let mut forwarded_batches: Vec<PendingImport> = Vec::new();
         if let Some(receiver) = &self.forwarded {
             while let Ok(payload) = receiver.try_recv() {
+                // Someone started nvoxide again and expects to see it.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 if payload.nip_files.is_empty() {
                     continue;
                 }
@@ -787,6 +774,26 @@ impl InspectorApp {
                 paths: pending.paths,
                 suggested: pending.suggested,
             });
+        }
+    }
+
+    fn poll_driver(&mut self, ctx: &egui::Context) {
+        // HOOK (single-instance wake-up): register the UI context with the IPC
+        // listener so a forwarded payload arriving while the window sits idle
+        // can request a repaint (the event loop runs reactively and would
+        // otherwise never see the message). `poll_driver` is the first
+        // per-frame call and repeats are free thanks to the `OnceLock`.
+        single_instance::set_ui_context(ctx.clone());
+
+        // .nip files handed over on the command line / by secondary instances
+        // are queued behind the import prompt.
+        if !self.pending_imports.is_empty() {
+            for pending in std::mem::take(&mut self.pending_imports) {
+                self.confirmations.push_back(Confirmation::ImportPrompt {
+                    paths: pending.paths,
+                    suggested: pending.suggested,
+                });
+            }
         }
 
         while let Some(event) = self.driver.try_recv() {

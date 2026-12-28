@@ -71,9 +71,11 @@ sources.
 ## Single instance and elevation
 
 Launching the application while it is already running hands the `.nip` files on the
-command line to the running instance instead of opening a second window. That hand-off
-goes over a loopback socket, so it is authenticated with a random per-session token
-stored in the current user's `%LOCALAPPDATA%` directory, the paths are validated
+command line to the running instance and shows its window instead of opening a second one.
+Whether it is running is decided by a lock on a file in the current user's
+`%LOCALAPPDATA%\nvoxide`, which Windows releases when the process ends. The hand-off
+goes over a loopback socket on any free port, so it is authenticated with a random
+per-session token stored next to the lock, the paths are validated
 (existing `.nip` files only), and the running instance still shows the normal
 replace-vs-merge import prompt — the primary instance holds an administrator token and
 must never apply driver changes unattended.

@@ -33,6 +33,7 @@ use windows::{
             Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
         },
         UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             Shell::{
                 FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, FOLDERID_PublicDesktop,
                 IShellLinkW, IsUserAnAdmin, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC,
@@ -228,6 +229,9 @@ pub fn shortcut_target(path: &Path) -> io::Result<PathBuf> {
 
 /// Shows a message with a warning sign and waits until it is closed.
 pub fn show_warning(title: &str, text: &str) {
+    // Otherwise Windows enlarges a small picture of the box on scaled displays.
+    // SAFETY: a constant of Windows; it affects only the windows of this thread.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // SAFETY: the strings end with a zero and live until the call returns.
     unsafe {
         MessageBoxW(

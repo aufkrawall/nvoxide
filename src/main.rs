@@ -21,6 +21,7 @@ mod games;
 mod icons;
 #[cfg(test)]
 mod integration_tests;
+mod message;
 mod meta;
 mod mock;
 mod model;
@@ -94,16 +95,18 @@ fn main() -> ExitCode {
     // prompt, so nothing is ever applied unattended — and only when no primary
     // accepted the payload does this process fall back to the headless import
     // or to becoming the primary itself.
-    if !cli.mock && !cli.nip_files.is_empty() {
-        let forwarded = single_instance::forward_to_running(&single_instance::ForwardedPayload {
-            nip_files: cli.nip_files.clone(),
-            merge: cli.merge,
-            replace: !cli.merge,
-            silent: false,
-        });
-        if forwarded {
-            return ExitCode::SUCCESS;
-        }
+    let headless = cli.silent || cli.export_customized.is_some() || cli.create_csn.is_some();
+    let request = single_instance::ForwardedPayload {
+        nip_files: cli.nip_files.clone(),
+        merge: cli.merge,
+        replace: !cli.merge,
+        silent: false,
+    };
+    if !cli.mock
+        && (!cli.nip_files.is_empty() || !headless)
+        && single_instance::forward_to_running(&request)
+    {
+        return ExitCode::SUCCESS;
     }
 
     // The NVIDIA driver silently rejects writes for legacy/compatibility setting
@@ -131,7 +134,7 @@ fn main() -> ExitCode {
         }
     }
 
-    if cli.silent || cli.export_customized.is_some() || cli.create_csn.is_some() {
+    if headless {
         return match run_headless(cli) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -141,29 +144,24 @@ fn main() -> ExitCode {
         };
     }
 
-    let payload_receiver = match single_instance::startup_role() {
-        Ok(receiver) => receiver,
-        // The mock driver shares nothing with a real instance, so both can run.
-        Err(_) if cli.mock => None,
-        Err(error) => {
-            eprintln!("nvoxide: single-instance bind failed: {error}");
-            // The port is taken, so a primary exists but its token file was
-            // not readable yet (simultaneous-launch race): retry forwarding
-            // briefly before giving up.
-            if retry_forward_to_running(&cli) {
-                return ExitCode::SUCCESS;
+    // The mock driver shares nothing with a real instance, so both can run. The instance
+    // must live until the window is closed.
+    let mut instance = None;
+    if !cli.mock {
+        match single_instance::start(&request) {
+            single_instance::Start::First(first) => instance = Some(first),
+            single_instance::Start::HandedOver => return ExitCode::SUCCESS,
+            single_instance::Start::NoAnswer => {
+                message::show(
+                    "nvoxide is already running",
+                    "The running nvoxide does not respond. Close its window, or end it in Task \
+                     Manager, and start nvoxide again.",
+                );
+                return ExitCode::FAILURE;
             }
-            // Continuing into a second full UI would mean two windows editing
-            // the same driver state; refuse instead of duplicating.
-            show_warning_box(
-                "nvoxide",
-                "Another instance of nvoxide appears to be running, \
-                 but it could not be reached for the single-instance handover.\n\n\
-                 Please close the other instance and start the application again.",
-            );
-            return ExitCode::FAILURE;
         }
-    };
+    }
+    let payload_receiver = instance.as_mut().and_then(|first| first.payloads.take());
 
     // At the same time as the window, because each takes a while.
     let driver = driver::DriverClient::spawn(cli.mock);
@@ -350,27 +348,6 @@ fn xml_escape(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-/// The bind failed, so a primary holds the single-instance port but its token
-/// file was not readable yet. Retry forwarding a few times over ~1.5 s in case
-/// the winner of a simultaneous launch has not published its token.
-fn retry_forward_to_running(cli: &Cli) -> bool {
-    let payload = single_instance::ForwardedPayload {
-        nip_files: cli.nip_files.clone(),
-        merge: cli.merge,
-        replace: !cli.merge,
-        silent: false,
-    };
-    for attempt in 0..5 {
-        if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        }
-        if single_instance::forward_to_running(&payload) {
-            return true;
-        }
-    }
-    false
 }
 
 /// Win32 warning box for startup failures that happen before any window exists:

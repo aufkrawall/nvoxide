@@ -1,10 +1,10 @@
 //! Single-instance behavior (port of App.xaml.cs single-instance logic).
 //!
-//! Instead of a Win32 mutex plus WM_COPYDATA messages, this uses a loopback TCP
-//! listener bound to a fixed port. Binding succeeds for the first instance and acts
-//! as the mutex; later instances connect and send their command line payload, which
-//! the running application receives and turns into normal import commands. Pure
-//! safe-Rust (`std::net`), cross-platform, and testable.
+//! The first instance of a user holds a lock on a file in `%LOCALAPPDATA%\nvoxide`, which the
+//! system releases when the process ends, however it ends. It listens on a free loopback
+//! port and writes the number into a second file. Later instances send their command line
+//! there and wait for the answer. The port alone cannot tell whether nvoxide runs: a fixed
+//! one may be used by another program or by nvoxide of another user.
 //!
 //! A loopback port is reachable by *every* process of every user on the machine,
 //! and the primary instance normally runs elevated (it has to, to write legacy
@@ -12,27 +12,31 @@
 //! process make the elevated instance rewrite driver profiles. Two independent
 //! guards prevent that:
 //!
-//! 1. a random per-session token, written to a file inside the current user's
+//! 1. a random per-session token, written next to the port number inside the current user's
 //!    private `%LOCALAPPDATA%` product directory, must prefix every payload; and
 //! 2. accepted payloads are validated (existing `.nip` files only, bounded count)
 //!    and still go through the same import confirmation prompt the local command
 //!    line and drag&drop paths use, so nothing is ever applied without consent.
 
 use std::{
+    fs::{File, OpenOptions, TryLockError},
     hash::{BuildHasher, Hash, Hasher},
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{OnceLock, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-const PORT: u16 = 45_917;
+/// The running instance answers this once it has taken over the files.
+const ACCEPTED: &[u8] = b"accepted\n";
 /// Refuse absurd payloads outright instead of queueing thousands of prompts.
 const MAX_FORWARDED_FILES: usize = 64;
 /// A forwarding peer that never finishes its line must not pin the accept loop.
 const PEER_TIMEOUT: Duration = Duration::from_secs(5);
+/// The running instance answers at once, even if its window is busy.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
 /// A single payload line is a few hundred bytes even with 64 paths; anything
 /// beyond that is a hostile or broken peer, so the connection is dropped
 /// instead of letting a local process stream unbounded bytes into memory.
@@ -59,15 +63,23 @@ pub struct ForwardedPayload {
     pub silent: bool,
 }
 
-/// Path of the per-session token file. It lives in the user's own
-/// `%LOCALAPPDATA%` tree, which is not readable by other (non-admin) users.
-fn token_path() -> Option<PathBuf> {
+/// The user's own folder for the lock and the token, which other users without
+/// administrator rights cannot read.
+fn folder() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
         })?;
-    Some(base.join("nvoxide").join("instance.token"))
+    Some(base.join("nvoxide"))
+}
+
+fn lock_path(folder: &Path) -> PathBuf {
+    folder.join("instance.lock")
+}
+
+fn address_path(folder: &Path) -> PathBuf {
+    folder.join("instance.token")
 }
 
 /// 128 bits of OS-seeded randomness without pulling in a dependency:
@@ -85,20 +97,11 @@ fn random_token() -> String {
     token
 }
 
-fn publish_token(token: &str) -> std::io::Result<()> {
-    let Some(path) = token_path() else {
-        return Ok(()); // no per-user directory: the listener simply stays unusable
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, token)
-}
-
-fn read_token() -> Option<String> {
-    let raw = std::fs::read_to_string(token_path()?).ok()?;
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+/// Port and token of the running instance.
+fn read_address(folder: &Path) -> Option<(u16, String)> {
+    let text = std::fs::read_to_string(address_path(folder)).ok()?;
+    let (port, token) = text.trim().split_once(' ')?;
+    Some((port.parse().ok()?, token.to_owned()))
 }
 
 fn encode_payload(token: &str, payload: &ForwardedPayload) -> String {
@@ -163,13 +166,15 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 /// Drops anything the primary instance must not act on: non-`.nip` paths,
 /// files that do not exist, and oversized batches.
 fn sanitize(payload: ForwardedPayload) -> Option<ForwardedPayload> {
+    let nothing_requested = payload.nip_files.is_empty();
     let files: Vec<PathBuf> = payload
         .nip_files
         .into_iter()
         .filter(|path| is_nip_file(path))
         .take(MAX_FORWARDED_FILES)
         .collect();
-    (!files.is_empty()).then_some(ForwardedPayload {
+    // Without files, the second start only wants to see the window.
+    (!files.is_empty() || nothing_requested).then_some(ForwardedPayload {
         nip_files: files,
         ..payload
     })
@@ -188,21 +193,91 @@ fn payload_line_is_complete(line: &str) -> bool {
     line.contains('\n')
 }
 
-/// Joins the single-instance protocol as the primary owner of the port.
-fn acquire() -> std::io::Result<mpsc::Receiver<ForwardedPayload>> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))?;
-    // A failed token publish must not tear down an already-bound listener: the
-    // `?` here used to release the port while the process kept running, leaving
-    // it alive with no IPC at all. Continue without forwarding capability
-    // instead — secondaries then fail to forward and act like there is no
-    // primary, which degrades gracefully.
-    let token = random_token();
-    if let Err(error) = publish_token(&token) {
-        eprintln!(
-            "nvoxide: could not publish the single-instance token ({error}); \
-             .nip forwarding from secondary instances is unavailable"
-        );
+/// The only instance of this user, as long as this value exists.
+pub struct Instance {
+    /// What later starts ask for.
+    pub payloads: Option<mpsc::Receiver<ForwardedPayload>>,
+    _lock: Option<File>,
+}
+
+/// What a start has to do.
+pub enum Start {
+    /// Open the window.
+    First(Instance),
+    /// Nothing, the running instance has taken over.
+    HandedOver,
+    /// Tell the user: another instance runs, but does not answer.
+    NoAnswer,
+}
+
+pub fn start(payload: &ForwardedPayload) -> Start {
+    match folder() {
+        Some(folder) => start_in(&folder, payload, PATIENCE),
+        None => Start::First(Instance {
+            payloads: None,
+            _lock: None,
+        }),
     }
+}
+
+/// An instance that is just starting or ending needs a moment.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+fn start_in(folder: &Path, payload: &ForwardedPayload, patience: Duration) -> Start {
+    let begin = Instant::now();
+    loop {
+        if let Some(instance) = become_first(folder) {
+            return Start::First(instance);
+        }
+        if forward_in(folder, payload) {
+            return Start::HandedOver;
+        }
+        if begin.elapsed() >= patience {
+            return Start::NoAnswer;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Returns `None` if another instance runs.
+fn become_first(folder: &Path) -> Option<Instance> {
+    let _ = std::fs::create_dir_all(folder);
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(folder))
+        .map_err(TryLockError::Error)
+        .and_then(|file| file.try_lock().map(|()| file));
+    let lock = match lock {
+        Ok(file) => Some(file),
+        Err(TryLockError::WouldBlock) => return None,
+        // A folder that cannot be written must not keep nvoxide from starting.
+        Err(TryLockError::Error(error)) => {
+            eprintln!("nvoxide: cannot lock the single-instance file: {error}");
+            None
+        }
+    };
+    let payloads = lock.as_ref().and_then(|_| {
+        let listening = listen(folder);
+        if let Err(error) = &listening {
+            eprintln!("nvoxide: cannot receive files from later starts: {error}");
+        }
+        listening.ok()
+    });
+    Some(Instance {
+        payloads,
+        _lock: lock,
+    })
+}
+
+fn listen(folder: &Path) -> std::io::Result<mpsc::Receiver<ForwardedPayload>> {
+    // The address of an earlier instance may belong to another program by now.
+    let _ = std::fs::remove_file(address_path(folder));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    let token = random_token();
+    std::fs::write(address_path(folder), format!("{port} {token}"))?;
     let (tx, rx) = mpsc::channel();
 
     // Receiver lives for the whole application lifetime; messages are optional.
@@ -211,9 +286,10 @@ fn acquire() -> std::io::Result<mpsc::Receiver<ForwardedPayload>> {
         .spawn(move || {
             for stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(PEER_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(PEER_TIMEOUT));
                 // Cap the read so a hostile peer cannot exhaust the elevated
                 // process's memory by streaming bytes without a newline.
-                let mut reader = BufReader::new(stream.take(MAX_PAYLOAD_LINE));
+                let mut reader = BufReader::new((&stream).take(MAX_PAYLOAD_LINE));
                 let mut line = String::new();
                 // A missing terminator (timeout, truncation at the cap, or a
                 // peer that just closes) drops the connection silently; every
@@ -221,12 +297,15 @@ fn acquire() -> std::io::Result<mpsc::Receiver<ForwardedPayload>> {
                 if reader.read_line(&mut line).is_err() || !payload_line_is_complete(&line) {
                     continue;
                 }
-                let Some(payload) = decode_payload(&line, Some(&token)).and_then(sanitize) else {
+                let Some(payload) = decode_payload(&line, Some(&token)) else {
                     continue;
                 };
-                if tx.send(payload).is_err() {
+                if let Some(payload) = sanitize(payload)
+                    && tx.send(payload).is_err()
+                {
                     break;
                 }
+                let _ = (&stream).write_all(ACCEPTED);
                 // The event loop runs in reactive mode: without an explicit
                 // wake-up the payload would sit in the channel until the next
                 // natural repaint.
@@ -234,40 +313,50 @@ fn acquire() -> std::io::Result<mpsc::Receiver<ForwardedPayload>> {
                     ctx.request_repaint();
                 }
             }
-        })
-        .ok();
+        })?;
     Ok(rx)
 }
 
-/// Sends a payload to a running primary instance. Returns false when no instance
-/// accepted the connection (caller may then act headlessly).
+/// Sends a payload to the running instance. Returns whether there is one that has accepted
+/// it.
 pub fn forward_to_running(payload: &ForwardedPayload) -> bool {
-    let Some(token) = read_token() else {
-        return false;
+    folder().is_some_and(|folder| forward_in(&folder, payload))
+}
+
+fn forward_in(folder: &Path, payload: &ForwardedPayload) -> bool {
+    // Without the lock, the address is an old one.
+    let runs = File::open(lock_path(folder))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)));
+    runs && send(folder, payload).unwrap_or(false)
+}
+
+fn send(folder: &Path, payload: &ForwardedPayload) -> std::io::Result<bool> {
+    let Some((port, token)) = read_address(folder) else {
+        return Ok(false);
     };
-    let Ok(mut stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, PORT)) else {
-        return false;
-    };
-    let _ = stream.set_write_timeout(Some(PEER_TIMEOUT));
+    // Windows needs two seconds to report that nobody listens.
+    let address = (Ipv4Addr::LOCALHOST, port).into();
+    let mut stream = TcpStream::connect_timeout(&address, ANSWER_TIMEOUT)?;
+    stream.set_write_timeout(Some(ANSWER_TIMEOUT))?;
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     // Forward absolute paths: the receiving instance has its own working
     // directory (and, after the UAC relaunch, usually not the caller's).
     let absolute = ForwardedPayload {
         nip_files: payload
             .nip_files
             .iter()
-            .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+            .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.clone()))
             .collect(),
         ..payload.clone()
     };
     let mut encoded = encode_payload(&token, &absolute);
     encoded.push('\n');
-    stream.write_all(encoded.as_bytes()).is_ok()
-}
-
-/// Encapsulated resolution used by main(): becomes the primary instance and
-/// returns the receiver forwarded payloads arrive on.
-pub fn startup_role() -> std::io::Result<Option<mpsc::Receiver<ForwardedPayload>>> {
-    acquire().map(Some)
+    stream.write_all(encoded.as_bytes())?;
+    let mut answer = Vec::new();
+    stream
+        .take(ACCEPTED.len() as u64)
+        .read_to_end(&mut answer)?;
+    Ok(answer == ACCEPTED)
 }
 
 #[cfg(test)]
@@ -373,5 +462,92 @@ mod tests {
         let truncated: String = complete.chars().take(complete.len() - 1).collect();
         assert!(!payload_line_is_complete(&truncated));
         assert!(!payload_line_is_complete(""));
+    }
+
+    /// A folder for one test, removed at the end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("npi-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            Self(folder)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn payload(files: &[&Path]) -> ForwardedPayload {
+        ForwardedPayload {
+            nip_files: files.iter().map(|path| path.to_path_buf()).collect(),
+            merge: true,
+            replace: false,
+            silent: false,
+        }
+    }
+
+    fn first(folder: &Folder) -> Instance {
+        match start_in(&folder.0, &payload(&[]), Duration::ZERO) {
+            Start::First(instance) => instance,
+            Start::HandedOver => panic!("handed over"),
+            Start::NoAnswer => panic!("no answer"),
+        }
+    }
+
+    #[test]
+    fn a_second_start_hands_its_files_over() {
+        let folder = Folder::new("handover");
+        let running = first(&folder);
+        let received = running.payloads.as_ref().expect("listens");
+        let file = folder.0.join("game.nip");
+        std::fs::write(&file, b"<ArrayOfProfile/>").expect("write");
+
+        let second = start_in(&folder.0, &payload(&[&file]), Duration::ZERO);
+        assert!(matches!(second, Start::HandedOver));
+        // It is there already when the second start ends.
+        let files = received.try_recv().expect("payload");
+        assert!(files.merge);
+        assert_eq!(files.nip_files, [file]);
+
+        // Without files, only the window is wanted.
+        assert!(forward_in(&folder.0, &payload(&[])));
+        assert!(received.try_recv().expect("payload").nip_files.is_empty());
+        // Unsuitable files are not passed on.
+        assert!(forward_in(&folder.0, &payload(&[Path::new("x.exe")])));
+        assert!(received.try_recv().is_err());
+    }
+
+    /// Regression: whoever used the fixed port kept nvoxide from starting.
+    #[test]
+    fn other_users_and_old_addresses_do_not_matter() {
+        let folder = Folder::new("mine");
+        let theirs = Folder::new("theirs");
+        let other = first(&theirs);
+        drop(first(&folder));
+        // The port of the ended instance belongs to another program now.
+        let program = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = program.local_addr().expect("address").port();
+        std::fs::write(address_path(&folder.0), format!("{port} token")).expect("write");
+        assert!(!forward_in(&folder.0, &payload(&[])));
+        let next = first(&folder);
+        assert!(next.payloads.is_some());
+        drop(other);
+    }
+
+    #[test]
+    fn an_instance_that_does_not_answer_is_reported() {
+        let folder = Folder::new("silent");
+        let running = first(&folder);
+        std::fs::remove_file(address_path(&folder.0)).expect("remove");
+        assert!(matches!(
+            start_in(&folder.0, &payload(&[]), Duration::ZERO),
+            Start::NoAnswer
+        ));
+        drop(running);
+        first(&folder);
     }
 }

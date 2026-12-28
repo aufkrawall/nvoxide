@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use eframe::egui::{self, RichText};
 
 use crate::{
-    app::{Density, NpiTheme, apply_upstream_theme},
+    app::{NpiTheme, follow_system_theme},
     setup::{Failure, Places, Task},
 };
 
@@ -91,16 +91,7 @@ impl SetupWindow {
 
     fn draw(&mut self, ui: &mut egui::Ui) -> Buttons {
         let ctx = ui.ctx().clone();
-        let wanted = ctx.system_theme().unwrap_or(egui::Theme::Dark);
-        let name = match wanted {
-            egui::Theme::Dark => "DarkTheme.xaml",
-            egui::Theme::Light => "CleanWhiteTheme.xaml",
-        };
-        if self.theme != Some(wanted) {
-            apply_upstream_theme(ctx.clone(), name, Density::Modern);
-            self.theme = Some(wanted);
-        }
-        let theme = NpiTheme::by_name(name);
+        let theme = follow_system_theme(&ctx, &mut self.theme);
 
         if let Page::Working(receiver) = &self.page {
             if let Ok((places, task, result)) = receiver.try_recv() {

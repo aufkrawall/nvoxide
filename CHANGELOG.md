@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- **"Another instance appears to be running":** nvoxide did not start if another program, another Windows user or nvoxide with `-mock` used the same network port. It no longer depends on a certain port.
+- **Starting nvoxide a second time:** the open window comes to the front, also when it is minimized, and before Windows asks for administrator rights again.
+- **Message when nvoxide does not respond:** it follows the dark or light mode of Windows and is sharp on scaled displays.
 - **Update check:** its result shows immediately, not only after the next mouse movement or key press.
 
 ## 0.1.1 - 2026-12-28

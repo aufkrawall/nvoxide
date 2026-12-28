@@ -14,7 +14,7 @@ NVIDIA App and the control panel do not show.
 <a href="docs/technical-overview.md">Technical overview</a>
 </p>
 
-![The main window with the list of profiles open](docs/screenshots/main.png)
+![The main window with the list of installed games open, favorites first](docs/screenshots/main.png)
 
 ## Features
 
@@ -31,6 +31,14 @@ NVIDIA App and the control panel do not show.
   of Windows.
 - **Imports:** files are checked completely before anything changes. Files that are handed to an open window are
   only applied after you confirm.
+
+## Donations
+
+nvoxide is free. If you want to support its development, you can do so here:
+
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor%20on%20GitHub-%23EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/aufkrawall)
+[![Ko-fi](https://img.shields.io/badge/Support%20on%20Ko--fi-%23FF6433?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/aufkrawall)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-%23FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/aufkrawall)
 
 ## Getting started
 
@@ -120,14 +128,6 @@ Nvidia Profile Inspector. NVIDIA and GeForce are trademarks of NVIDIA Corporatio
 - [taskman](https://github.com/aufkrawall/taskman): reimplementation of the Windows Task Manager in Rust
 
 More projects are available on [my GitHub profile](https://github.com/aufkrawall?tab=repositories).
-
-## Donations
-
-nvoxide is free. If you want to support its development, you can do so here:
-
-[![GitHub Sponsors](https://img.shields.io/badge/Sponsor%20on%20GitHub-%23EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/aufkrawall)
-[![Ko-fi](https://img.shields.io/badge/Support%20on%20Ko--fi-%23FF6433?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/aufkrawall)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-%23FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/aufkrawall)
 
 ## License
 

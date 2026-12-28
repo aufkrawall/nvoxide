@@ -316,6 +316,15 @@ fn mock_games() -> Vec<InstalledGame> {
         game(Launcher::Steam, "Cyberpunk 2077", "cyberpunk2077.exe"),
         game(Launcher::Gog, "The Witcher 3", "thewitcher3.exe"),
         game(Launcher::BattleNet, "Diablo IV", "diabloiv.exe"),
+        game(Launcher::Epic, "Alan Wake 2", "alanwake2.exe"),
+        game(Launcher::Steam, "Counter-Strike 2", "counter-strike2.exe"),
+        game(Launcher::Epic, "Hogwarts Legacy", "hogwartslegacy.exe"),
+        game(
+            Launcher::Steam,
+            "Red Dead Redemption 2",
+            "reddeadredemption2.exe",
+        ),
+        game(Launcher::Xbox, "Starfield", "starfield.exe"),
         game(Launcher::Epic, "Game Without Profile", "unknown_game.exe"),
     ]
 }

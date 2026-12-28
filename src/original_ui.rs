@@ -4373,6 +4373,10 @@ pub(crate) struct ValueMenu {
     hovered: Option<usize>,
     /// Part of a wheel step, from touchpads and wheels that report less than one.
     wheel: f32,
+    /// Part of the entries that the last frame has shown.
+    shown: egui::Rangef,
+    /// Distance from one entry to the next.
+    pitch: f32,
 }
 
 impl ValueMenu {
@@ -4385,6 +4389,8 @@ impl ValueMenu {
             pointer_from: None,
             hovered: None,
             wheel: 0.0,
+            shown: egui::Rangef::new(0.0, MENU_HEIGHT),
+            pitch: MENU_ROW_HEIGHT,
         }
     }
 
@@ -4499,36 +4505,56 @@ fn show_value_menu(
     let width = anchor.width().max(240.0);
     let mut chosen = None;
     let mut on_entries = false;
+    // The list must be in its new place already in this frame, otherwise the pick is outside of
+    // it for a moment. `scroll_to_rect` only counts from the next frame on.
+    let offset = menu.pick.filter(|_| steps != 0).map(|pick| {
+        let top = pick as f32 * menu.pitch;
+        let bottom = top + MENU_ROW_HEIGHT;
+        let shown = menu.shown;
+        if bottom > shown.max {
+            bottom - shown.span()
+        } else {
+            shown.min.min(top)
+        }
+    });
     let area = dropdown_on(ui, popup_id, anchor, width, theme, side, |ui| {
-        let entries = egui::ScrollArea::vertical()
+        let mut entries = egui::ScrollArea::vertical()
             .max_height(MENU_HEIGHT)
             .auto_shrink([false, true])
             // The wheel moves the pick, and the list follows it.
             .scroll_source(egui::containers::scroll_area::ScrollSource {
                 mouse_wheel: false,
                 ..Default::default()
-            })
-            .show(ui, |ui| {
-                for (index, label) in labels.iter().enumerate() {
-                    let is_current = current == Some(index);
-                    let lit = menu.pick.map(|pick| pick == index);
-                    let width = ui.available_width();
-                    let row =
-                        popup_row_lit(ui, theme, label, is_current, width, MENU_ROW_HEIGHT, lit);
-                    if row.clicked() {
-                        chosen = Some(index);
-                    }
-                    if hovers(ui, row.rect) {
-                        menu.hovered = Some(index);
-                    }
-                    let still = egui::style::ScrollAnimation::none();
-                    if menu.is_new && is_current {
-                        ui.scroll_to_rect_animation(row.rect, Some(egui::Align::Center), still);
-                    } else if steps != 0 && menu.pick == Some(index) {
-                        ui.scroll_to_rect_animation(row.rect, None, still);
-                    }
-                }
             });
+        if let Some(offset) = offset {
+            entries = entries.vertical_scroll_offset(offset);
+        }
+        let entries = entries.show(ui, |ui| {
+            let mut first = 0.0;
+            for (index, label) in labels.iter().enumerate() {
+                let is_current = current == Some(index);
+                let lit = menu.pick.map(|pick| pick == index);
+                let width = ui.available_width();
+                let row = popup_row_lit(ui, theme, label, is_current, width, MENU_ROW_HEIGHT, lit);
+                if index == 0 {
+                    first = row.rect.top();
+                } else {
+                    menu.pitch = (row.rect.top() - first) / index as f32;
+                }
+                if row.clicked() {
+                    chosen = Some(index);
+                }
+                if hovers(ui, row.rect) {
+                    menu.hovered = Some(index);
+                }
+                let still = egui::style::ScrollAnimation::none();
+                if menu.is_new && is_current {
+                    ui.scroll_to_rect_animation(row.rect, Some(egui::Align::Center), still);
+                }
+            }
+        });
+        let top = entries.state.clamped_offset().y;
+        menu.shown = egui::Rangef::new(top, top + entries.inner_rect.height());
         on_entries = on_list && pointer.is_some_and(|pos| entries.inner_rect.contains(pos));
     });
     if menu.pick.is_some() {
@@ -6318,12 +6344,19 @@ mod ui_tests {
         time: f64,
         /// Something else in the window was clicked.
         clicked_below: bool,
+        entries: usize,
+        /// Whether the last frame has shown the whole row of the pick.
+        pick_visible: bool,
     }
 
     const MENU_ANCHOR: Rect = Rect::from_min_max(Pos2::new(100.0, 40.0), Pos2::new(400.0, 70.0));
 
     impl MenuTest {
         fn open() -> Self {
+            Self::with_entries(10)
+        }
+
+        fn with_entries(entries: usize) -> Self {
             let mut test = Self {
                 ctx: egui::Context::default(),
                 menu: ValueMenu::new(7),
@@ -6331,6 +6364,8 @@ mod ui_tests {
                 close: false,
                 time: 0.0,
                 clicked_below: false,
+                entries,
+                pick_visible: false,
             };
             test.frame(Vec::new());
             test.frame(Vec::new());
@@ -6346,7 +6381,7 @@ mod ui_tests {
                 ..Default::default()
             };
             let theme = NpiTheme::by_name("DarkTheme.xaml");
-            let labels = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+            let labels = vec!["entry"; self.entries];
             let Self {
                 ctx,
                 menu,
@@ -6358,6 +6393,8 @@ mod ui_tests {
                 let button = Rect::from_center_size(Pos2::new(700.0, 600.0), Vec2::splat(50.0));
                 let button = ui.interact(button, Id::unique("button"), Sense::click());
                 *clicked_below |= button.clicked();
+                // Like the table of settings, which has no space between its rows.
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
                 result = Some(show_value_menu(
                     ui,
                     MENU_ANCHOR,
@@ -6368,6 +6405,11 @@ mod ui_tests {
                 ));
             });
             output.textures_delta.clear();
+            let highlight = theme.green.gamma_multiply(0.22);
+            self.pick_visible = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(rect)
+                    if rect.fill == highlight && shape.clip_rect.contains_rect(rect.rect))
+            });
             let result = result.expect("shown");
             self.chosen = result.chosen;
             self.close = result.close;
@@ -6412,6 +6454,23 @@ mod ui_tests {
                 }]);
             }
             self.chosen
+        }
+    }
+
+    /// Regression: when the list had to scroll, it did so one frame after the pick had moved,
+    /// so the row at the edge flickered.
+    #[test]
+    fn the_pick_is_visible_in_every_frame() {
+        let mut test = MenuTest::with_entries(60);
+        // A new list fades in.
+        test.rest();
+        for step in [-1.0, -3.0, 1.0, 3.0] {
+            for turn in 0..70 {
+                test.wheel(egui::MouseWheelUnit::Line, step);
+                assert!(test.pick_visible, "step {step}, turn {turn}");
+                test.frame(Vec::new());
+                assert!(test.pick_visible, "after step {step}, turn {turn}");
+            }
         }
     }
 

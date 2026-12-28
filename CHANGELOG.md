@@ -4,10 +4,17 @@
 
 ### Fixed
 
+- **Exporting all customized profiles:** profiles that were created or changed after the last scan were missing. The export now reads the current state of all profiles.
+- **Exporting profiles with other applications:** a game profile of NVIDIA was missing in the export if you had only added applications to it.
 - **Importing a file of another kind:** an XML file that is not a profile export, but contains something similar, could empty a profile. Such files are refused now.
 - **Moving an application to another profile by import:** depending on the order of the profiles in the file, the application ended up in neither of them.
 - **"Replace" import:** entries of an application that need another file in the same folder than those in the import stayed in the profile.
 - **Importing several files at once:** if they had the same application with different required files, only the last entry was imported.
+- **Adding or removing an application:** changes to settings that were not applied yet were lost.
+- **Refresh (Ctrl+R):** the values and profile names found by the first scan disappeared from the value lists.
+- **New profiles:** they were missing in the profile list until the next refresh. If a profile cannot be created, nvoxide returns to an existing one.
+- **Profiles whose names differ only in upper and lower case:** they shared their favorite star, the mark of the selected profile and the launcher names.
+- **"Retry connection":** after a failed start, the driver version and the names of settings could stay missing.
 
 ## 0.1.4 - 2026-12-28
 

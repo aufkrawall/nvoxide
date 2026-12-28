@@ -530,3 +530,55 @@ fn live_driver_text_export_can_be_imported() {
     assert_eq!(compare("text", &before, &simulation.snapshot()), 0);
     assert!(simulation.api.load_text(&temporary("missing.txt")).is_err());
 }
+
+/// The export of customized profiles relies on this.
+#[test]
+#[ignore = "needs an NVIDIA driver; changes nothing permanently"]
+fn live_driver_tells_its_own_programs_from_added_ones() {
+    let mut simulation = Simulation::start();
+    let profiles = simulation.all();
+    let untouched = profiles.iter().filter(|profile| {
+        profile.summary.predefined
+            && profile
+                .applications
+                .iter()
+                .any(|program| program.predefined)
+    });
+    let name = untouched
+        .map(|profile| profile.summary.name.clone())
+        .next()
+        .expect("a profile with a program of NVIDIA");
+    let api = &mut simulation.api;
+    api.add_application(&name, "nvoxide-new.exe", None)
+        .expect("add");
+    let changed = api.profile(&name, &[]).expect("profile");
+    assert!(changed.customized());
+    let mut programs = changed.applications.iter();
+    let added = programs.find(|program| program.name == "nvoxide-new.exe");
+    assert!(!added.expect("added").predefined);
+}
+
+/// The new owner comes first in the file.
+#[test]
+#[ignore = "needs an NVIDIA driver; changes nothing permanently"]
+fn live_driver_import_moves_a_program() {
+    let mut simulation = Simulation::start();
+    let with = |name: &str, programs: &[&str]| {
+        let mut file = new_profile(name);
+        file.executables.items = programs.iter().map(|name| (*name).to_owned()).collect();
+        file
+    };
+    let old = "nvoxide simulation 2";
+    simulation.import(
+        with(old, &["nvx-one.exe", "nvx-two.exe"]),
+        NipImportMode::Replace,
+    );
+    let files = NipProfiles {
+        profiles: vec![with(NEW, &["nvx-one.exe"]), with(old, &["nvx-two.exe"])],
+    };
+    let report = simulation.api.import_nip(&files, NipImportMode::Replace);
+    assert_eq!(report.expect("import"), ImportReport::default());
+    let programs = |name: &str| [(name.to_owned(), String::new())];
+    assert_eq!(simulation.contents(NEW).programs, programs("nvx-one.exe"));
+    assert_eq!(simulation.contents(old).programs, programs("nvx-two.exe"));
+}

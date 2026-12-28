@@ -141,6 +141,8 @@ pub enum DriverEvent {
     },
     Profiles(Vec<ProfileSummary>),
     ProfileLoaded(ProfileData),
+    /// Only the applications of this profile were changed.
+    ApplicationsChanged(ProfileData),
     Done(String),
     /// Something that `Done` could not do. Unlike an `Error`, the rest is done.
     Incomplete(String),
@@ -187,7 +189,7 @@ impl DriverClient {
             let ui = Arc::clone(&ui);
             thread::Builder::new()
                 .name("npi-nvapi".into())
-                .spawn(move || worker(cmd_rx, worker_event_tx, ui, use_mock))
+                .spawn(move || worker(cmd_rx, worker_event_tx, ui, || open_backend(use_mock)))
         };
         if spawned.is_err() {
             let _ = event_tx.send(DriverEvent::Error(
@@ -230,29 +232,25 @@ fn worker(
     commands: Receiver<DriverCommand>,
     events: Sender<DriverEvent>,
     ui: Arc<OnceLock<egui::Context>>,
-    use_mock: bool,
+    mut open: impl FnMut() -> NvResult<Box<dyn Backend>>,
 ) {
     let send_event = |event| emit(&events, &ui, event);
+    // Opened only together with its initial state: a retry has to deliver both.
+    let mut connect = || {
+        let mut backend = open().map_err(|error| error.to_string())?;
+        crate::startup_trace::mark("driver opened");
+        let ready = async_ready_state(&mut *backend)?;
+        crate::startup_trace::mark("profiles listed");
+        send_event(ready);
+        Ok::<_, String>(backend)
+    };
 
     // A failed init must not kill the worker: the empty state offers "Retry
     // connection", which arrives here as `RefreshProfiles` and reopens the
     // backend (upstream shows a message box; we keep the spinner instead).
-    let mut backend: Option<Box<dyn Backend>> = match open_backend(use_mock) {
-        Ok(backend) => Some(backend),
-        Err(error) => {
-            emit(&events, &ui, DriverEvent::Error(error.to_string()));
-            None
-        }
-    };
-
-    crate::startup_trace::mark("driver opened");
-    if let Some(backend) = backend.as_deref_mut() {
-        match async_ready_state(backend) {
-            Ok(event) => send_event(event),
-            Err(error) => send_event(DriverEvent::Error(error)),
-        }
-    }
-    crate::startup_trace::mark("profiles listed");
+    let mut backend = connect()
+        .map_err(|error| send_event(DriverEvent::Error(error)))
+        .ok();
 
     let mut last_resolve_ids: Vec<u32> = Vec::new();
     loop {
@@ -276,19 +274,9 @@ fn worker(
             // Only a reconnect attempt can revive the worker; anything else
             // just restates the failure so the UI never stalls silently.
             if matches!(command, DriverCommand::RefreshProfiles) {
-                match open_backend(use_mock) {
-                    Ok(reopened) => {
-                        backend = Some(reopened);
-                        match async_ready_state(backend.as_deref_mut().expect("just stored")) {
-                            Ok(event) => send_event(event),
-                            Err(error) => {
-                                backend = None;
-                                send_event(DriverEvent::Error(error));
-                            }
-                        }
-                    }
-                    Err(error) => send_event(DriverEvent::Error(error.to_string())),
-                }
+                backend = connect()
+                    .map_err(|error| send_event(DriverEvent::Error(error)))
+                    .ok();
             } else {
                 send_event(DriverEvent::Error("NVIDIA driver is unavailable.".into()));
             }
@@ -324,11 +312,18 @@ fn worker(
                     )
                 }
                 DriverCommand::CreateProfile(name) => {
-                    let name_for_reload = name.clone();
-                    backend
+                    let created = backend
                         .create_profile(&name)
-                        .and_then(|_| backend.profile(&name_for_reload, &last_resolve_ids))
-                        .map(|profile| Some(DriverEvent::ProfileLoaded(profile)))
+                        .and_then(|_| backend.profile(&name, &last_resolve_ids));
+                    // The list comes second: it opens the selected profile if none is open.
+                    // After a failure, that leads back to a profile that exists.
+                    send_event(match created {
+                        Ok(profile) => DriverEvent::ProfileLoaded(profile),
+                        Err(error) => DriverEvent::Error(error.to_string()),
+                    });
+                    backend
+                        .profiles()
+                        .map(|profiles| Some(DriverEvent::Profiles(profiles)))
                         .map_err(|e| e.to_string())
                 }
                 DriverCommand::DeleteProfile(name) => backend
@@ -369,6 +364,7 @@ fn worker(
                         mutation,
                         format!("Added {executable}"),
                     )
+                    .map(applications_changed)
                 }
                 DriverCommand::DeleteApplication { profile, program } => {
                     let mutation =
@@ -380,6 +376,7 @@ fn worker(
                         mutation,
                         format!("Removed {}", program.name),
                     )
+                    .map(applications_changed)
                 }
                 DriverCommand::ImportNip { paths, mode } => (|| {
                     let profiles = NipProfiles::merge_files(&paths)?;
@@ -527,6 +524,15 @@ fn mutate_then_reload(
     }
 }
 
+fn applications_changed(event: Option<DriverEvent>) -> Option<DriverEvent> {
+    match event {
+        Some(DriverEvent::ProfileLoaded(profile)) => {
+            Some(DriverEvent::ApplicationsChanged(profile))
+        }
+        event => event,
+    }
+}
+
 fn export_profiles(
     backend: &mut dyn Backend,
     names: Vec<String>,
@@ -548,13 +554,12 @@ fn export_profiles(
     ))))
 }
 
-fn export_customized(
+/// Everything the user created or changed. Reads all profiles, which takes a second: a backup
+/// must not depend on when the last scan ran.
+pub fn customized_profiles(
     backend: &mut dyn Backend,
-    path: PathBuf,
     progress: &mut dyn FnMut(usize, usize),
-) -> std::result::Result<Option<DriverEvent>, String> {
-    // Prefer the scanner's modified-profile cache semantics over enumerating
-    // every profile: fall back to full enumeration when no scan has run yet.
+) -> std::result::Result<NipProfiles, String> {
     let summaries = backend.all_profiles().map_err(|e| e.to_string())?;
     let total = summaries.len();
     let mut output = NipProfiles::default();
@@ -565,15 +570,19 @@ fn export_customized(
         let profile = backend
             .profile(&summary.name, &[])
             .map_err(|e| e.to_string())?;
-        let customized = !summary.predefined
-            || profile
-                .settings
-                .values()
-                .any(|setting| setting.customized());
-        if customized {
+        if profile.customized() {
             output.profiles.push(profile_to_nip(&profile, false));
         }
     }
+    Ok(output)
+}
+
+fn export_customized(
+    backend: &mut dyn Backend,
+    path: PathBuf,
+    progress: &mut dyn FnMut(usize, usize),
+) -> std::result::Result<Option<DriverEvent>, String> {
+    let output = customized_profiles(backend, progress)?;
     output.write_utf16(&path)?;
     Ok(Some(DriverEvent::Done(format!(
         "Exported {} customized profile(s) to {}",
@@ -609,5 +618,67 @@ mod tests {
         driver.send(DriverCommand::RefreshProfiles);
         woken.recv().expect("the event requests a frame");
         assert!(matches!(driver.try_recv(), Some(DriverEvent::Profiles(_))));
+    }
+
+    /// Regression: the retry only listed the profiles, without version and settings.
+    #[test]
+    fn a_retry_after_an_incomplete_start_delivers_everything() {
+        let (commands_tx, commands) = mpsc::channel();
+        let (events_tx, events) = mpsc::channel();
+        let mut starts = 0;
+        let open = move || {
+            starts += 1;
+            let mut mock = crate::mock::MockNvApi::new_mock();
+            mock.without_version = starts == 1;
+            Ok(Box::new(mock) as Box<dyn Backend>)
+        };
+        for command in [DriverCommand::RefreshProfiles, DriverCommand::Shutdown] {
+            commands_tx.send(command).expect("send");
+        }
+        worker(commands, events_tx, Arc::default(), open);
+        let events: Vec<_> = events.iter().collect();
+        assert!(
+            matches!(
+                events[..],
+                [DriverEvent::Error(_), DriverEvent::Ready { .. }]
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_profile_is_in_the_list_and_a_failure_restores_it() {
+        let driver = DriverClient::spawn(true);
+        let next = || driver.rx.recv().expect("the worker runs");
+        next();
+        let listed = |event: DriverEvent| match event {
+            DriverEvent::Profiles(profiles) => profiles.iter().filter(|p| p.name == "New").count(),
+            event => panic!("{event:?}"),
+        };
+        driver.send(DriverCommand::CreateProfile("New".into()));
+        assert!(matches!(next(), DriverEvent::ProfileLoaded(_)));
+        assert_eq!(listed(next()), 1);
+        driver.send(DriverCommand::CreateProfile("New".into()));
+        assert!(matches!(next(), DriverEvent::Error(_)));
+        assert_eq!(listed(next()), 1);
+    }
+
+    /// Regression: a profile of NVIDIA was missing if only its programs were changed.
+    #[test]
+    fn a_profile_with_only_a_new_program_is_exported() {
+        let mut backend = open_backend(true).expect("mock");
+        let mut exported = |change: &mut dyn FnMut(&mut dyn Backend)| {
+            change(&mut *backend);
+            let output = customized_profiles(&mut *backend, &mut |_, _| {}).expect("export");
+            let mut names = output.profiles.into_iter().map(|p| p.profile_name);
+            names.any(|name| name == "Starfield")
+        };
+        assert!(!exported(&mut |backend| {
+            backend.restore_profile("Starfield").expect("restore");
+        }));
+        assert!(exported(&mut |backend| {
+            let added = backend.add_application("Starfield", "mod.exe", None);
+            added.expect("add");
+        }));
     }
 }

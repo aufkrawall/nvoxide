@@ -1150,7 +1150,7 @@ impl OriginalInspectorApp {
                                 ProfileKind::Global => self.inner.global_selected,
                                 _ => {
                                     !self.inner.global_selected
-                                        && self.inner.selected_profile.eq_ignore_ascii_case(&entry.name)
+                                        && self.inner.selected_profile == entry.name
                                 }
                             };
                             let (row_resp, star_clicked) = picker_row(
@@ -3823,7 +3823,7 @@ impl OriginalInspectorApp {
                                 let names = self.inner.modified_profiles.clone();
                                 let current = self.inner.selected_profile.clone();
                                 for name in names {
-                                    let selected = name.eq_ignore_ascii_case(&current);
+                                    let selected = is_same_profile(&name, &current);
                                     if popup_row(ui, &theme, &name, selected, 24.0).clicked() {
                                         open_profile = Some(name);
                                     }

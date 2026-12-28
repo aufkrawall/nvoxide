@@ -255,6 +255,13 @@ const PRODUCT_DIR: &str = "nvoxide";
 /// The original application's folder, which `settings.xml` is imported from once.
 const ORIGINAL_PRODUCT_DIR: &str = "NVIDIA Profile Inspector";
 
+/// Tests must neither depend on the settings of this PC nor change them.
+#[cfg(test)]
+fn local_app_data() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("nvoxide-tests-{}", std::process::id())))
+}
+
+#[cfg(not(test))]
 fn local_app_data() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }

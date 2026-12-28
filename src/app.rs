@@ -19,7 +19,9 @@ use crate::{
     model::{ProfileData, ProfileEdits, ProfileSummary, SettingEdit, SettingType, SettingValue},
     nip::NipImportMode,
     nvapi::ScanOutput,
-    profile_prefs::{PickerEntry, PickerList, ProfileFilter, ProfileKind, ProfilePrefs},
+    profile_prefs::{
+        PickerEntry, PickerList, ProfileFilter, ProfileKind, ProfilePrefs, is_same_profile,
+    },
     settings::{GLOBAL_PROFILE_NAME, ImportMode, UserSettings},
     single_instance::{self, ForwardedPayload},
 };
@@ -838,6 +840,7 @@ impl InspectorApp {
                     self.refresh_installed_profiles();
                 }
                 DriverEvent::ProfileLoaded(profile) => self.on_profile_loaded(profile),
+                DriverEvent::ApplicationsChanged(profile) => self.on_applications_changed(profile),
                 DriverEvent::Done(message) => {
                     self.status_note = message;
                     self.error = None;
@@ -974,10 +977,13 @@ impl InspectorApp {
     fn on_scan_finished(&mut self, output: ScanOutput) {
         self.scan_in_progress = false;
         self.initial_scan_done = true;
-        self.modified_profiles = output.modified_profiles.clone();
-        let scanned_source = ScannedMetaSource::new(&output.cached);
-        self.profile_meta_service.sources_mut().scanned = Some(scanned_source);
-        self.profile_meta_service.invalidate();
+        self.modified_profiles = output.modified_profiles;
+        // A scan for modified profiles collects no values; those of the full scan stay valid.
+        if !output.cached.is_empty() {
+            let scanned_source = ScannedMetaSource::new(&output.cached);
+            self.profile_meta_service.sources_mut().scanned = Some(scanned_source);
+            self.profile_meta_service.invalidate();
+        }
         self.status_note = "Scan finished".into();
         self.driver.send(DriverCommand::RefreshProfiles);
     }
@@ -998,10 +1004,7 @@ impl InspectorApp {
         // always lands on the global/base driver profile.
         let keep = !restore.is_empty()
             && (self.is_global_name(&restore)
-                || self
-                    .profiles
-                    .iter()
-                    .any(|profile| profile.name.eq_ignore_ascii_case(&restore)));
+                || self.profiles.iter().any(|profile| profile.name == restore));
         if keep {
             self.selected_profile = restore;
             self.global_selected = self.is_global_name(&self.selected_profile);
@@ -1021,8 +1024,7 @@ impl InspectorApp {
         name.is_empty()
             || name.eq_ignore_ascii_case(GLOBAL_PROFILE_NAME)
             || name.eq_ignore_ascii_case("Global Driver Profile")
-            || (!self.base_profile_name.is_empty()
-                && name.eq_ignore_ascii_case(&self.base_profile_name))
+            || name == self.base_profile_name
     }
 
     /// Queues the staged edits for the current profile (toolbar button, Ctrl+S).
@@ -1233,6 +1235,21 @@ impl InspectorApp {
         if !pending.is_empty() {
             self.pending_describe_ids.extend(pending.iter().copied());
             self.driver.send(DriverCommand::Describe(pending));
+        }
+    }
+
+    /// Shows the new applications of the open profile. Staged changes of its settings stay.
+    fn on_applications_changed(&mut self, changed: ProfileData) {
+        let open = self
+            .profile
+            .as_mut()
+            .filter(|profile| profile.summary.name == changed.summary.name);
+        // Otherwise another profile was opened in the meantime.
+        if let Some(profile) = open {
+            self.status_note = format!("{} applications", changed.applications.len());
+            profile.summary = changed.summary;
+            profile.applications = changed.applications;
+            self.error = None;
         }
     }
 
@@ -1767,15 +1784,7 @@ impl InspectorApp {
     }
 
     pub fn export_customized(&mut self, path: PathBuf) {
-        if self.modified_profiles.is_empty() {
-            self.driver.send(DriverCommand::ExportCustomized { path });
-            return;
-        }
-        self.driver.send(DriverCommand::ExportNip {
-            profiles: self.modified_profiles.clone(),
-            path,
-            include_predefined: false,
-        });
+        self.driver.send(DriverCommand::ExportCustomized { path });
     }
 
     /// Exports the open profile. Honors the persisted "include predefined"
@@ -1946,11 +1955,7 @@ fn take_confirmed_deletion(
     deleting: &mut Option<String>,
     profiles: &[ProfileSummary],
 ) -> Option<String> {
-    deleting.take_if(|name| {
-        !profiles
-            .iter()
-            .any(|profile| profile.name.eq_ignore_ascii_case(name))
-    })
+    deleting.take_if(|name| !profiles.iter().any(|profile| profile.name == *name))
 }
 
 /// Ctrl+D, but not Ctrl+Alt+D, which toggles the developer mode.
@@ -2512,9 +2517,9 @@ const OUTGOING_LIMIT: std::time::Duration = std::time::Duration::from_millis(400
 /// is requested by a placeholder name; `base` is its real name once known.
 fn answers_request(requested: &str, requested_global: bool, base: &str, loaded: &str) -> bool {
     if requested_global {
-        base.is_empty() || loaded.eq_ignore_ascii_case(base)
+        base.is_empty() || loaded == base
     } else {
-        loaded.eq_ignore_ascii_case(requested)
+        loaded == requested
     }
 }
 
@@ -2742,6 +2747,85 @@ mod tests {
         assert!(!setting_is_driver_customized(None, 0x20));
     }
 
+    fn app() -> InspectorApp {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        InspectorApp::new(&cc, Vec::new(), false, true, true)
+    }
+
+    /// Handles the events of the driver until `done`.
+    fn run_until(app: &mut InspectorApp, done: impl Fn(&InspectorApp) -> bool) {
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        while !done(app) {
+            assert!(start.elapsed().as_secs() < 20, "{}", app.status_note);
+            app.poll_driver(&ctx);
+            std::thread::yield_now();
+        }
+    }
+
+    /// Regression: both threw the staged changes away.
+    #[test]
+    fn staged_changes_survive_adding_and_removing_an_application() {
+        let mut app = app();
+        run_until(&mut app, |app| app.profile.is_some());
+        app.select_profile("Starfield".into());
+        run_until(&mut app, |app| app.profile.is_some());
+        app.stage_value(0x1095_DEF8, SettingValue::Dword(7));
+        let count = |app: &InspectorApp| app.profile.as_ref().map(|p| p.applications.len());
+        let before = count(&app);
+        app.add_application_dialog_confirm("new.exe".into(), String::new());
+        run_until(&mut app, |app| count(app) != before);
+        assert_eq!(app.edits.len(), 1);
+        app.execute_confirmation(&Confirmation::RemoveApplication {
+            profile: "Starfield".into(),
+            program: crate::programs::Program::new("new.exe", None),
+        });
+        run_until(&mut app, |app| count(app) == before);
+        assert_eq!(app.edits.len(), 1);
+        assert_eq!(app.edit_text.len(), 1);
+    }
+
+    /// Regression: Ctrl+R removed what the full scan had found.
+    #[test]
+    fn a_rescan_keeps_the_scanned_values() {
+        let mut app = app();
+        run_until(&mut app, |app| app.profile.is_some());
+        let scanned = |app: &InspectorApp| {
+            let sources = app.profile_meta_service.sources();
+            let scanned = sources.scanned.as_ref();
+            scanned.map_or(0, ScannedMetaSource::seen_count)
+        };
+        app.start_scan(false);
+        run_until(&mut app, |app| !app.scan_in_progress);
+        let before = scanned(&app);
+        assert!(before > 0);
+        app.rescan();
+        run_until(&mut app, |app| !app.scan_in_progress);
+        assert_eq!(scanned(&app), before);
+    }
+
+    /// Regression: only profiles known from the last scan were exported.
+    #[test]
+    fn an_export_contains_profiles_created_after_the_scan() {
+        let mut app = app();
+        run_until(&mut app, |app| app.profile.is_some());
+        app.start_scan(true);
+        run_until(&mut app, |app| !app.scan_in_progress);
+        assert!(!app.modified_profiles.is_empty());
+        app.create_profile("Brand New".into());
+        let path = std::env::temp_dir().join(format!("nvoxide-all-{}.nip", std::process::id()));
+        app.export_customized(path.clone());
+        // The file gets its name once it is complete.
+        run_until(&mut app, |_| path.exists());
+        let exported = crate::nip::NipProfiles::read(&path).expect("read");
+        std::fs::remove_file(&path).expect("remove");
+        let mut names = exported.profiles.iter().map(|p| p.profile_name.as_str());
+        assert!(names.any(|name| name == "Brand New"));
+        run_until(&mut app, |app| {
+            app.profiles.iter().any(|p| p.name == "Brand New")
+        });
+    }
+
     #[test]
     fn a_deletion_counts_once_the_profile_list_lacks_the_profile() {
         let summary = |name: &str| ProfileSummary {
@@ -2753,7 +2837,7 @@ mod tests {
         };
         let mut deleting = Some("Doom".to_owned());
         assert_eq!(
-            take_confirmed_deletion(&mut deleting, &[summary("DOOM"), summary("Quake")]),
+            take_confirmed_deletion(&mut deleting, &[summary("Doom"), summary("Quake")]),
             None
         );
         assert!(
@@ -2761,7 +2845,7 @@ mod tests {
             "an outdated list keeps the request pending"
         );
         assert_eq!(
-            take_confirmed_deletion(&mut deleting, &[summary("Quake")]).as_deref(),
+            take_confirmed_deletion(&mut deleting, &[summary("DOOM")]).as_deref(),
             Some("Doom")
         );
         assert_eq!(take_confirmed_deletion(&mut deleting, &[]), None);
@@ -2769,8 +2853,9 @@ mod tests {
 
     #[test]
     fn only_the_requested_profile_is_opened() {
-        assert!(answers_request("Game A", false, "Base", "game a"));
+        assert!(answers_request("Game A", false, "Base", "Game A"));
         assert!(!answers_request("Game B", false, "Base", "Game A"));
+        assert!(!answers_request("Kenshi", false, "Base", "kenshi"));
         // The global profile must never be shown with the values of another.
         assert!(answers_request(GLOBAL_PROFILE_NAME, true, "Base", "Base"));
         assert!(!answers_request(

@@ -209,6 +209,14 @@ pub struct ProfileData {
 }
 
 impl ProfileData {
+    /// Whether the user created or changed the profile, as far as the driver tells: it does not
+    /// record that a program of NVIDIA was removed.
+    pub fn customized(&self) -> bool {
+        !self.summary.predefined
+            || self.settings.values().any(SettingState::customized)
+            || self.applications.iter().any(|program| !program.predefined)
+    }
+
     /// The value that a reset of the setting gives, if it is known.
     pub fn value_after_reset(&self, id: u32) -> Option<&SettingValue> {
         let state = self.settings.get(&id)?;

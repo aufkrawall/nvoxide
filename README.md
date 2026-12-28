@@ -14,35 +14,23 @@ NVIDIA App and the control panel do not show.
 <a href="docs/technical-overview.md">Technical overview</a>
 </p>
 
-![nvoxide listing game profiles, with favorites first and the launchers of installed games](docs/screenshots/main.png)
+![The main window with the list of profiles open](docs/screenshots/main.png)
 
-## Why nvoxide
+## Features
 
-- **Installer or portable.** A single `nvoxide.exe` without .NET or other runtimes; install it, or just
-  extract and start it.
-- **Your profiles keep working.** Reads and writes the same `.nip` files, `settings.xml`,
-  `CustomSettingNames.xml` and `Reference.xml` as the original, with the same command-line flags.
-- **Every known setting.** "All Settings" lists about 950 settings, "Common Settings" the ones you
-  usually need. Search covers names, groups and hex or decimal IDs.
-- **Finds your games.** The "Installed" filter shows only the profiles of games you have from Steam, Epic,
-  GOG, Xbox, EA, Ubisoft and Battle.net, and of others that Windows has recognized as games.
-- **Favorite profiles.** Mark the games you play with a star; they are listed first, or show only them.
-- **Shows where a value comes from.** Icons tell whether a value is set by you, by the global profile
-  or by NVIDIA.
-- **Opens even when graphics are broken.** The interface is drawn by the CPU, so it needs no working
-  GPU acceleration, and its ClearType text follows your Windows settings.
-- **Careful with your data.** Imports are checked completely before anything changes, files are
-  written atomically, and `.nip` files sent to a running window always ask before they are applied.
-
-## Support
-
-[![GitHub Sponsors](https://img.shields.io/badge/Sponsor%20on%20GitHub-%23EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/aufkrawall)
-[![Ko-fi](https://img.shields.io/badge/Support%20on%20Ko--fi-%23FF6433?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/aufkrawall)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-%23FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/aufkrawall)
-
-Support through GitHub Sponsors, Ko-fi, or Buy Me a Coffee helps with development time, hardware, and
-tooling. My other open-source projects would also profit from donations; they are listed in
-[Other projects](#other-projects).
+- **Profiles:** open, create, delete and reset driver profiles, and choose the programs they apply to.
+  Profiles can be marked as favorites, or filtered to installed games from Steam, Epic, GOG, Xbox, EA,
+  Ubisoft and Battle.net, and others that Windows has recognized as games.
+- **Settings:** "Common Settings" lists the ones that are needed most, "All Settings" every known one, about 950.
+  Search covers names, groups and hex or decimal IDs. Icons show whether a value is set by you, by the
+  global profile or by NVIDIA.
+- **Compatible with the original:** reads and writes the same `.nip` files, `settings.xml`,
+  `CustomSettingNames.xml` and `Reference.xml`, and accepts the same command-line flags.
+- **Single executable:** needs no .NET or other runtime. Available as a setup or as a portable zip.
+- **Drawn by the CPU:** the window does not need working GPU acceleration. Text follows the ClearType settings
+  of Windows.
+- **Imports:** files are checked completely before anything changes. Files that are handed to an open window are
+  only applied after you confirm.
 
 ## Getting started
 
@@ -57,15 +45,17 @@ tooling. My other open-source projects would also profit from donations; they ar
 Requires 64-bit Windows and an installed NVIDIA driver. The executable is not code-signed, so Windows
 SmartScreen may warn on the first start.
 
-> Changes go directly into the driver's profile database. Export your customized profiles first; single
-> settings, a profile or all profiles can be reset to NVIDIA's defaults at any time.
+> Changes go directly into the driver's profile database. Export your customized profiles first. Single
+> settings, a profile or all profiles can be reset to NVIDIA's defaults.
 
-### Coming from Nvidia Profile Inspector?
+At the start, nvoxide asks GitHub whether there is a newer version. It downloads and installs nothing, and the
+check can be switched off in About. Apart from that, it makes no connections to the internet.
+
+### Use next to Nvidia Profile Inspector
 
 On the first start, nvoxide copies your favorites and options from the original's `settings.xml` to
-`%LOCALAPPDATA%\nvoxide`. The original stays installed, unchanged and in charge of `.nip` files, so you
-can use both. A `settings.xml` next to `nvoxide.exe` takes priority, so a
-portable copy can carry its own settings.
+`%LOCALAPPDATA%\nvoxide`. It does not change the original or its `.nip` file association, so you can use both.
+A `settings.xml` next to `nvoxide.exe` takes priority, so a portable copy can have its own settings.
 
 ## Command line
 
@@ -107,6 +97,11 @@ cargo test                            # runs without an NVIDIA GPU
 See the [technical overview](docs/technical-overview.md) for the build options, the setting catalogs and
 the code layout.
 
+## Contributing
+
+Bug fixes are welcome as pull requests. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first, especially before
+working on a new feature.
+
 ## Credits
 
 nvoxide is based on [Nvidia Profile Inspector](https://github.com/Orbmu2k/nvidiaProfileInspector) by
@@ -122,9 +117,17 @@ Nvidia Profile Inspector. NVIDIA and GeForce are trademarks of NVIDIA Corporatio
 - [dlssdl](https://github.com/aufkrawall/dlssdl): checks NVIDIA's servers for DLSS and Streamline updates and downloads them
 - [rusty-butter-knife](https://github.com/aufkrawall/rusty-butter-knife): NVIDIA driver post-install debloater
 - [capture-engine](https://github.com/aufkrawall/capture-engine): game capture, recording, overlays, graphics overrides, and frame pacing for Windows
-- [taskman](https://github.com/aufkrawall/taskman): native-feeling Windows Task Manager reimplementation in Rust
+- [taskman](https://github.com/aufkrawall/taskman): reimplementation of the Windows Task Manager in Rust
 
 More projects are available on [my GitHub profile](https://github.com/aufkrawall?tab=repositories).
+
+## Donations
+
+nvoxide is free. If you want to support its development, you can do so here:
+
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor%20on%20GitHub-%23EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/aufkrawall)
+[![Ko-fi](https://img.shields.io/badge/Support%20on%20Ko--fi-%23FF6433?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/aufkrawall)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-%23FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/aufkrawall)
 
 ## License
 

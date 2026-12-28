@@ -314,21 +314,22 @@ impl Backend for NvApi {
     }
 
     fn profiles(&mut self) -> Result<Vec<ProfileSummary>> {
-        let mut visible = self.all_profiles()?;
-        // GetProfileNames parity: only user profiles or predefined profiles that
-        // actually reference applications belong in the selection list.
-        visible.retain(|profile| !profile.predefined || profile.application_count > 0);
-        visible.sort_by_cached_key(|profile| by_name(&profile.name));
-        Ok(visible)
+        let session = current_session(&mut self.session, &self.driver)?;
+        let mut handles = all_profiles(session, &mut self.names)?;
+        // Unlike upstream, predefined profiles without applications are listed: the user may
+        // have removed the last one, and the driver does not tell these from NVIDIA's own.
+        if let Ok(global) = session.global_profile() {
+            handles.retain(|handle| *handle != global);
+        }
+        let mut profiles = summaries(session, handles)?;
+        profiles.sort_by_cached_key(|profile| by_name(&profile.name));
+        Ok(profiles)
     }
 
     fn all_profiles(&mut self) -> Result<Vec<ProfileSummary>> {
         let session = current_session(&mut self.session, &self.driver)?;
         let handles = all_profiles(session, &mut self.names)?;
-        handles
-            .into_iter()
-            .map(|handle| session.info(handle).map(profile_summary))
-            .collect()
+        summaries(session, handles)
     }
 
     fn total_profile_count(&mut self) -> Result<usize> {
@@ -856,6 +857,13 @@ fn add_scanned(
 /// Sorts without regard to case. Some names only differ in that, so it decides second.
 fn by_name(name: &str) -> (String, String) {
     (name.to_lowercase(), name.to_owned())
+}
+
+fn summaries(session: &mut Session, profiles: Vec<Profile>) -> Result<Vec<ProfileSummary>> {
+    profiles
+        .into_iter()
+        .map(|profile| session.info(profile).map(profile_summary))
+        .collect()
 }
 
 fn profile_summary(raw: &NvProfile) -> ProfileSummary {

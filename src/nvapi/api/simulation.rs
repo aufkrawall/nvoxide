@@ -518,6 +518,42 @@ fn live_driver_programs_can_be_added_and_removed() {
 
 #[test]
 #[ignore = "needs an NVIDIA driver; changes nothing permanently"]
+fn live_driver_profiles_without_programs_stay_listed() {
+    let mut simulation = Simulation::start();
+    let mut listed = simulation.api.profiles().expect("profiles");
+    let game = listed
+        .iter()
+        .find(|game| game.predefined && game.application_count == 1);
+    let game = game.expect("game").name.clone();
+    for (name, file) in simulation.contents(&game).programs {
+        simulation
+            .api
+            .delete_application(&game, &Program::new(&name, Some(&file)))
+            .expect("remove");
+    }
+    let found = simulation.api.profiles().expect("profiles");
+    for profile in listed.iter_mut().filter(|profile| profile.name == game) {
+        profile.application_count = 0;
+    }
+    let names = |list: &[ProfileSummary]| -> Vec<_> {
+        let entries = list.iter();
+        entries
+            .map(|profile| (profile.name.clone(), profile.application_count))
+            .collect()
+    };
+    assert_eq!(names(&listed), names(&found));
+
+    // The global profile has its own entry in the picker.
+    let global = simulation.api.profile("Global Driver Profile", &[]);
+    let global = global.expect("global").summary.name;
+    assert!(found.iter().all(|profile| profile.name != global));
+    let total = simulation.api.total_profile_count().expect("count");
+    println!("{} of {total} profiles, without {global}", found.len());
+    assert_eq!(found.len() + 1, total);
+}
+
+#[test]
+#[ignore = "needs an NVIDIA driver; changes nothing permanently"]
 fn live_driver_text_export_can_be_imported() {
     let mut simulation = Simulation::start();
     let before = simulation.snapshot();

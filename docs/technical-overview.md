@@ -7,7 +7,8 @@ sources.
 
 ## Features
 
-* Profile list with the global driver profile, user profiles, predefined profiles.
+* Profile list with the global driver profile, user profiles, predefined profiles. Unlike
+  upstream, it includes predefined profiles without applications.
 * Favorite profiles, kept in `nvoxide.xml` next to `settings.xml`, because upstream drops elements it
   does not know when it saves `settings.xml`.
 * Installed games: found through the data the launchers leave on the PC, and through the list of games

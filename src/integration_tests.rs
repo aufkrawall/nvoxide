@@ -27,6 +27,22 @@ mod tests {
         assert!(global.setting_count > 0);
     }
 
+    /// Regression: a profile of NVIDIA was missing after a restart if its last application had
+    /// been removed.
+    #[test]
+    fn a_predefined_profile_without_applications_stays_listed() {
+        let mut backend = mock();
+        for entry in backend.profile("Starfield", &[]).unwrap().applications {
+            let program = crate::programs::Program::of(&entry);
+            backend.delete_application("Starfield", &program).unwrap();
+        }
+        let profiles = backend.profiles().unwrap();
+        let listed = profiles.iter().find(|profile| profile.name == "Starfield");
+        let listed = listed.expect("still listed");
+        assert!(listed.predefined);
+        assert_eq!(listed.application_count, 0);
+    }
+
     #[test]
     fn scan_detects_modified_profiles_and_caches_values() {
         let mut backend = mock();

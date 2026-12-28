@@ -255,12 +255,7 @@ impl crate::driver::Backend for MockNvApi {
     }
 
     fn profiles(&mut self) -> Result<Vec<ProfileSummary>> {
-        let mut list: Vec<ProfileSummary> = self
-            .store
-            .iter()
-            .map(Self::refresh_summary)
-            .filter(|summary| !summary.predefined || summary.application_count > 0)
-            .collect();
+        let mut list: Vec<ProfileSummary> = self.store.iter().map(Self::refresh_summary).collect();
         list.sort_by_key(|a| a.name.to_lowercase());
         Ok(list)
     }

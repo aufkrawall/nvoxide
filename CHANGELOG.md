@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Removing the last application of a profile:** profiles of NVIDIA were missing in the profile list after a restart. The list now also shows NVIDIA's profiles that have no applications.
+
 ## 0.1.8 - 2026-12-28
 
 ### Changed

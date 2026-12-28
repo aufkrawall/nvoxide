@@ -24,6 +24,8 @@ use crate::{
 /// by the deterministic `mock::MockNvApi` used for `-mock` / CI runs.
 pub trait Backend {
     fn driver_version(&mut self) -> NvResult<(u32, String)>;
+    /// The profiles to choose from. The current global profile may be left out, because the
+    /// picker has its own entry for it.
     fn profiles(&mut self) -> NvResult<Vec<ProfileSummary>>;
     fn all_profiles(&mut self) -> NvResult<Vec<ProfileSummary>>;
     fn total_profile_count(&mut self) -> NvResult<usize>;
@@ -489,7 +491,8 @@ fn async_ready_state(backend: &mut dyn Backend) -> std::result::Result<DriverEve
     // hints, not requirements — failures there must not fail startup.
     let expected_count = backend.total_profile_count().unwrap_or(profiles.len());
     let setting_ids = backend.available_setting_ids().unwrap_or_default();
-    let warning = (profiles.len() < expected_count).then(|| {
+    // The global profile may be left out of the list.
+    let warning = (profiles.len() + 1 < expected_count).then(|| {
         format!(
             "Driver reported {} profiles but only {} could be listed.",
             expected_count,

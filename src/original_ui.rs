@@ -5211,8 +5211,10 @@ fn value_display_text(
         .map(SettingValue::compact)
         .unwrap_or_else(|| "<not set>".to_owned());
     if let Some(name) = matched {
-        if unknown_setting && let Some(value) = current {
-            return format!("{} {}", value.compact(), name);
+        // Only names need the number in front; many values have none and show the number.
+        let is_number = current.is_some_and(|value| value.as_u64().is_some());
+        if unknown_setting && is_number && !name.starts_with(&compact) {
+            return format!("{compact} {name}");
         }
         return name;
     }
@@ -6566,6 +6568,21 @@ mod ui_tests {
         application.follow_text();
         assert!(!application.is_path());
         assert_eq!(application.path, None);
+    }
+
+    /// Regression: a value without a name was shown as "0x00000001 0x00000001".
+    #[test]
+    fn unknown_settings_show_the_number_once() {
+        let mut candidates = options();
+        let value = SettingValue::Dword(1);
+        let key = Some(dropdown_key_of(&value));
+        let mut shown = |name: &str| {
+            candidates[0].display_text = name.into();
+            value_display_text(&candidates, Some(&value), &key, true)
+        };
+        assert_eq!(shown("0x00000001"), "0x00000001");
+        assert_eq!(shown("0x00000001 (Game)"), "0x00000001 (Game)");
+        assert_eq!(shown("Enabled"), "0x00000001 Enabled");
     }
 
     #[test]

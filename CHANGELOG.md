@@ -10,6 +10,7 @@
 - **Resetting settings that need administrator rights:** some of them kept their value, without an error message.
 - **Resetting a setting:** until the change was applied, the row showed zero instead of the value that NVIDIA or the global profile gives it.
 - **Value lists:** a number that is used by profiles is listed once with the names of the profiles, not a second time without them.
+- **Unknown settings:** a value without a name was shown twice in the same row.
 - **Profile list:** the entry under the mouse stands out clearly from the background.
 - **Update check:** its result shows immediately, not only after the next mouse movement or key press.
 

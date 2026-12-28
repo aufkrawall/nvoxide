@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Crash when opening About or another dialog:** nvoxide closed without a message if Windows was set to light mode for apps.
+
 ## 0.1.9 - 2026-12-28
 
 ### Fixed

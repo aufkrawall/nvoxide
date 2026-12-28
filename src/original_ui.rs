@@ -419,7 +419,11 @@ pub(crate) fn apply_upstream_theme(ctx: egui::Context, theme: &str, density: Den
 
     crate::text_rendering::TextRendering::from_system().apply(&mut style.visuals.text_options);
 
-    ctx.set_global_style(style);
+    // egui has one style for each theme of Windows and changes between them by itself, also after
+    // the start. nvoxide has its own themes, so both are the same.
+    let style = Arc::new(style);
+    ctx.set_style_of(egui::Theme::Dark, Arc::clone(&style));
+    ctx.set_style_of(egui::Theme::Light, style);
 }
 
 /// Registers Segoe UI / Consolas when available (native Windows look) with the
@@ -7100,6 +7104,7 @@ mod ui_tests {
         ctx: egui::Context,
         app: OriginalInspectorApp,
         time: f64,
+        system_theme: Option<egui::Theme>,
         texts: Vec<(String, Rect)>,
         looks: Vec<(String, FontId, Color32)>,
         /// Places of the drawings in the green that marks what can be done.
@@ -7125,6 +7130,7 @@ mod ui_tests {
                 ctx,
                 app,
                 time: 0.0,
+                system_theme: None,
                 texts: Vec::new(),
                 looks: Vec::new(),
                 green: Vec::new(),
@@ -7140,6 +7146,7 @@ mod ui_tests {
             let input = egui::RawInput {
                 time: Some(self.time),
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 920.0))),
+                system_theme: self.system_theme,
                 events,
                 ..Default::default()
             };
@@ -7425,6 +7432,31 @@ mod ui_tests {
             })
         ));
         assert!(test.app.inner.value_menu.is_none());
+    }
+
+    /// Regression: with light apps in Windows, every dialog crashed nvoxide.
+    #[test]
+    fn dialogs_open_with_both_themes_of_windows() {
+        let mut test = WindowTest::open("Starfield");
+        for system_theme in [egui::Theme::Light, egui::Theme::Dark] {
+            test.system_theme = Some(system_theme);
+            test.app.inner.about_open = true;
+            test.app.inner.create_profile_open = true;
+            test.app.inner.add_application_open = true;
+            test.app.inner.import_problems = Some("game.exe".into());
+            test.app.inner.confirmations = [Confirmation::RestoreAll].into();
+            // The first frame only measures the windows.
+            test.frame(Vec::new());
+            test.frame(Vec::new());
+            for title in [
+                "About nvoxide",
+                "Create Profile",
+                "Add Application",
+                "Import incomplete",
+            ] {
+                assert!(test.shows(title), "{title} with {system_theme:?}");
+            }
+        }
     }
 
     /// Regression: only its button closed it.

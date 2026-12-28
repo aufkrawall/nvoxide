@@ -82,9 +82,9 @@ Pass `-noElevate` to skip that; those rows are then dimmed and explain themselve
 ## Not ported
 
 * The in-place update installer (`IUpdateInstaller` / `InplaceUpdateInstaller`):
-  nothing is ever downloaded or installed. The release check itself is ported but
-  switched off until this port publishes releases (`RELEASES_PUBLISHED` in
-  `src/updates.rs`).
+  nothing is ever downloaded or installed. The release check itself is ported
+  (`src/updates.rs`): at the start, `curl.exe` from Windows reads the list of releases from
+  GitHub, and a newer one is reported in About. It can be switched off there; `-mock` never checks.
 * Window backdrops (Mica/Acrylic): the window is opaque, so they had no visible effect.
   `Win11BackdropMode` round-trips in `settings.xml`.
 * The startup splash screen. The window opens at once and shows loading progress in the

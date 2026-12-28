@@ -32,5 +32,5 @@ The entries describe the differences from the original.
 
 ### Removed
 
-- **Automatic updates:** nvoxide does not download or install updates.
+- **Automatic updates:** nvoxide does not download or install updates. It asks GitHub at the start whether there is a newer version and then colors the About button; this can be switched off in About.
 - **Splash screen and window backdrops:** their values in `settings.xml` are kept for the original.

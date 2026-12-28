@@ -733,7 +733,7 @@ impl InspectorApp {
         if !self.update_auto_checked && self.update_check.is_none() && self.update_status.is_none()
         {
             self.update_auto_checked = true;
-            if crate::updates::RELEASES_PUBLISHED && !self.settings.disable_update_check {
+            if !self.mock && !self.settings.disable_update_check {
                 self.start_update_check();
             }
         }

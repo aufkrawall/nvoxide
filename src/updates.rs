@@ -34,11 +34,6 @@ use crate::settings::UpdateChannel;
 const RELEASES_API: &str = "https://api.github.com/repos/aufkrawall/nvoxide/releases";
 const RELEASES_PAGE: &str = "https://github.com/aufkrawall/nvoxide/releases";
 
-/// Whether the repository above is public and has releases. Until then every
-/// check could only report "unavailable", so none is made and About hides its
-/// Updates section. Set this to `true` with the first published release.
-pub const RELEASES_PUBLISHED: bool = false;
-
 /// A parsed GitHub release relevant to the update check.
 #[derive(Debug, Clone)]
 pub struct UpdateRelease {
@@ -169,8 +164,18 @@ fn decide_status(
 /// supported Windows; elsewhere plain `curl` is tried. Returns `None` on any
 /// failure — the caller reports `Unavailable`.
 fn fetch_releases() -> Option<String> {
-    let output = Command::new(curl_program())
+    let mut curl = Command::new(curl_program());
+    #[cfg(target_os = "windows")]
+    {
+        // Without it, a console window appears for a moment at every start.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(&mut curl, CREATE_NO_WINDOW);
+    }
+    let output = curl
         .args([
+            // Must be first. curl runs with administrator rights here, so it must not
+            // follow a configuration file that any program of the user can write.
+            "--disable",
             "--silent",
             "--show-error",
             "--fail",

@@ -853,11 +853,21 @@ impl OriginalInspectorApp {
             self.inner.about_open = true;
         }
 
-        let info_resp = title_icon_button(ui, info_rect, rect, &theme, "About", true);
+        let update_available = self
+            .inner
+            .update_status
+            .as_ref()
+            .is_some_and(crate::updates::UpdateStatus::is_available);
+        let (about_tooltip, about_color) = if update_available {
+            ("About — a newer version is available", theme.gold)
+        } else {
+            ("About", theme.titlebar_text)
+        };
+        let info_resp = title_icon_button(ui, info_rect, rect, &theme, about_tooltip, true);
         icons::info(
             &ui.painter_at(info_rect),
             Rect::from_center_size(info_rect.center(), Vec2::splat(17.0)),
-            theme.titlebar_text,
+            about_color,
         );
         if info_resp.clicked() {
             self.inner.about_open = true;
@@ -5924,10 +5934,8 @@ fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context) {
                 };
             }
             ui.separator();
-            if crate::updates::RELEASES_PUBLISHED {
-                about_updates_section(app, ui, &theme);
-                ui.separator();
-            }
+            about_updates_section(app, ui, &theme);
+            ui.separator();
             ui.label(
                 egui::RichText::new("SHORTCUTS")
                     .text_style(TextStyle::Name("BoldSmall".into()))

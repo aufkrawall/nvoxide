@@ -1,6 +1,11 @@
 use std::{collections::HashMap, fs, io::Write, path::Path};
 
-use quick_xml::{Reader, de::from_str, events::Event, se::to_string};
+use quick_xml::{
+    Reader, XmlVersion,
+    de::from_str,
+    events::{BytesStart, Event},
+    se::to_string,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -17,7 +22,7 @@ pub struct NipProfiles {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NipProfile {
-    #[serde(rename = "ProfileName", default)]
+    #[serde(rename = "ProfileName")]
     pub profile_name: String,
     #[serde(rename = "Executeables", default)]
     pub executables: NipExecutables,
@@ -57,9 +62,9 @@ impl NipFindFiles {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NipFindFile {
-    #[serde(rename = "@Executable", default)]
+    #[serde(rename = "@Executable")]
     pub executable: String,
-    #[serde(rename = "@FindFile", default)]
+    #[serde(rename = "@FindFile")]
     pub find_file: String,
 }
 
@@ -67,7 +72,7 @@ pub struct NipFindFile {
 pub struct NipSetting {
     #[serde(rename = "SettingNameInfo", default)]
     pub setting_name_info: String,
-    #[serde(rename = "SettingID", default)]
+    #[serde(rename = "SettingID")]
     pub setting_id: u32,
     #[serde(rename = "SettingValue", default)]
     pub setting_value: String,
@@ -121,14 +126,16 @@ impl From<NipValueType> for SettingType {
 
 impl NipProfiles {
     pub fn read(path: &Path) -> Result<Self, String> {
-        let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let text = normalize_xml_to_utf8(&raw)?;
-        // The parser ignores the name of the root element. Another kind of file could contain
-        // something that looks like a profile without settings, which would erase a real one.
-        if !has_profile_root(&text) {
-            return Err(format!("{}: is not a file with profiles", path.display()));
-        }
-        from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Self::read_path(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn read_path(path: &Path) -> Result<Self, String> {
+        let raw = fs::read(path).map_err(|e| e.to_string())?;
+        let xml = normalize_xml_to_utf8(&raw)?;
+        check_document(&xml)?;
+        let profiles: Self = from_str(&xml).map_err(|e| e.to_string())?;
+        profiles.validate()?;
+        Ok(profiles)
     }
 
     /// Finds what would end an import in the middle. Call it before the first change.
@@ -289,17 +296,93 @@ fn merge_profile(target: &mut NipProfile, source: NipProfile) {
     }
 }
 
-fn has_profile_root(text: &str) -> bool {
-    let mut reader = Reader::from_str(text);
+/// Serde stops after the first root and ignores unknown content. Check the entire document
+/// and allow only the elements of a .nip file before a missing list can mean "remove all".
+fn check_document(xml: &str) -> Result<(), String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().check_comments = true;
+    let mut stack = Vec::new();
+    let mut root_seen = false;
+    let mut at_start = true;
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(root) | Event::Empty(root)) => {
-                return root.local_name().as_ref() == "ArrayOfProfile";
+        let position = reader.buffer_position();
+        let parent = stack.last().copied();
+        let event = reader
+            .read_event()
+            .map_err(|e| format!("XML at byte {position}: {e}"))?;
+        let result = match event {
+            Event::Start(ref element) | Event::Empty(ref element) => {
+                let name = check_element(element, parent, root_seen)
+                    .map_err(|e| format!("XML at byte {position}: {e}"))?;
+                root_seen = true;
+                if matches!(event, Event::Start(_)) {
+                    stack.push(name);
+                }
+                Ok(())
             }
-            Ok(Event::Eof) | Err(_) => return false,
-            Ok(_) => {}
-        }
+            Event::End(_) => {
+                stack.pop();
+                Ok(())
+            }
+            Event::Text(text) if text.as_ref().bytes().all(is_xml_space) => Ok(()),
+            Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)
+                if parent.is_some_and(text_element) =>
+            {
+                Ok(())
+            }
+            Event::Comment(_) | Event::PI(_) => Ok(()),
+            Event::Decl(decl) if at_start => decl.version().map(|_| ()).map_err(|e| e.to_string()),
+            Event::Eof if stack.is_empty() && root_seen => return Ok(()),
+            Event::Eof => Err("incomplete profile document".into()),
+            _ => Err("unexpected content in profile document".into()),
+        };
+        result.map_err(|e| format!("XML at byte {position}: {e}"))?;
+        at_start = false;
     }
+}
+
+fn check_element(
+    element: &BytesStart<'_>,
+    parent: Option<&str>,
+    root_seen: bool,
+) -> Result<&'static str, String> {
+    let name = element.local_name().into_inner();
+    let expected: &[&str] = match parent {
+        None if !root_seen => &["ArrayOfProfile"],
+        Some("ArrayOfProfile") => &["Profile"],
+        Some("Profile") => &[
+            "ProfileName",
+            "Executeables",
+            "Settings",
+            "ExecutableFindFiles",
+        ],
+        Some("Executeables") => &["string"],
+        Some("Settings") => &["ProfileSetting"],
+        Some("ProfileSetting") => &["SettingID", "SettingNameInfo", "SettingValue", "ValueType"],
+        Some("ExecutableFindFiles") => &["ExecutableFindFile"],
+        _ => &[],
+    };
+    let Some(name) = expected.iter().copied().find(|&element| element == name) else {
+        return Err(format!("unexpected element <{name}>"));
+    };
+    for attribute in element.attributes() {
+        attribute
+            .map_err(|e| e.to_string())?
+            .normalized_value(XmlVersion::Implicit1_0)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(name)
+}
+
+fn text_element(name: &str) -> bool {
+    matches!(
+        name,
+        "ProfileName" | "string" | "SettingID" | "SettingNameInfo" | "SettingValue" | "ValueType"
+    )
+}
+
+fn is_xml_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 
 /// Drops a leading U+FEFF: Windows editors commonly save "UTF-8 with BOM" and
@@ -339,32 +422,21 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn normalize_xml_to_utf8(raw: &[u8]) -> Result<String, String> {
-    let text = if raw.starts_with(&[0xFF, 0xFE]) {
-        let words = raw[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
-        String::from_utf16(&words).map_err(|e| e.to_string())?
-    } else if raw.starts_with(&[0xFE, 0xFF]) {
-        let words = raw[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
+    let text = if raw.starts_with(&[0xFF, 0xFE]) || raw.starts_with(&[0xFE, 0xFF]) {
+        let (words, remainder) = raw[2..].as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err("incomplete UTF-16 code unit".into());
+        }
+        let decode = if raw[0] == 0xFF {
+            u16::from_le_bytes
+        } else {
+            u16::from_be_bytes
+        };
+        let words: Vec<_> = words.iter().copied().map(decode).collect();
         String::from_utf16(&words).map_err(|e| e.to_string())?
     } else {
         String::from_utf8(raw.to_vec()).map_err(|e| e.to_string())?
     };
-    if let Some(end) = text.find("?>")
-        && text[..end].contains("<?xml")
-    {
-        return Ok(text[end + 2..]
-            .trim_start_matches(['\r', '\n', ' '])
-            .to_owned());
-    }
     Ok(strip_utf8_bom(text))
 }
 
@@ -514,6 +586,46 @@ mod tests {
                 "entity",
                 "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///C:/Windows/win.ini\">]><ArrayOfProfile><Profile><ProfileName>&x;</ProfileName></Profile></ArrayOfProfile>",
             ),
+            ("second-root", "<ArrayOfProfile/><ArrayOfProfile/>"),
+            ("trailing-truncation", "<ArrayOfProfile/><ArrayOfProfile"),
+            ("trailing-text", "<ArrayOfProfile/>extra"),
+            ("leading-text", "extra<ArrayOfProfile/>"),
+            (
+                "misplaced-declaration",
+                "<ArrayOfProfile/><?xml version=\"1.0\"?>",
+            ),
+            (
+                "missing-name",
+                "<ArrayOfProfile><Profile/></ArrayOfProfile>",
+            ),
+            (
+                "unexpected-profile",
+                "<ArrayOfProfile><Profiles/></ArrayOfProfile>",
+            ),
+            (
+                "misspelled-apps",
+                "<ArrayOfProfile><Profile><ProfileName>Game</ProfileName><Executeables><String>a.exe</String></Executeables></Profile></ArrayOfProfile>",
+            ),
+            (
+                "misspelled-app-list",
+                "<ArrayOfProfile><Profile><ProfileName>Game</ProfileName><Executables/></Profile></ArrayOfProfile>",
+            ),
+            (
+                "misspelled-settings",
+                "<ArrayOfProfile><Profile><ProfileName>Game</ProfileName><Settings><ProfileSettings/></Settings></Profile></ArrayOfProfile>",
+            ),
+            (
+                "missing-id",
+                "<ArrayOfProfile><Profile><ProfileName>Game</ProfileName><Settings><ProfileSetting><SettingValue>1</SettingValue></ProfileSetting></Settings></Profile></ArrayOfProfile>",
+            ),
+            (
+                "missing-condition",
+                "<ArrayOfProfile><Profile><ProfileName>Game</ProfileName><ExecutableFindFiles><ExecutableFindFile Executable=\"game.exe\"/></ExecutableFindFiles></Profile></ArrayOfProfile>",
+            ),
+            (
+                "nested-text",
+                "<ArrayOfProfile><Profile><ProfileName>Game</ProfileName><Executeables><string>a.exe<string/></string></Executeables></Profile></ArrayOfProfile>",
+            ),
         ] {
             let read = read_bytes(name, text.as_bytes());
             assert!(read.is_err(), "{name}: {read:?}");
@@ -521,6 +633,12 @@ mod tests {
         assert!(read_bytes("nothing", b"<ArrayOfProfile/>").is_ok());
         let with_schema = b"<!-- x --><ArrayOfProfile xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"></ArrayOfProfile>";
         assert!(read_bytes("schema", with_schema).is_ok());
+        let sparse = b"<nip:ArrayOfProfile xmlns:nip=\"urn:test\"><nip:Profile><nip:ProfileName>Game</nip:ProfileName><nip:Settings/><nip:Executeables/></nip:Profile></nip:ArrayOfProfile><!-- valid epilogue -->";
+        assert_eq!(
+            read_bytes("sparse", sparse).unwrap().profiles[0].profile_name,
+            "Game"
+        );
+        assert!(read_bytes("partial-unit", &[0xFF, 0xFE, b'<']).is_err());
     }
 
     #[test]

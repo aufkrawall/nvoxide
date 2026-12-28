@@ -190,16 +190,31 @@ def host_triple(cargo_bin: Path, toolchain: str | None, env: dict[str, str]) -> 
     raise SystemExit("error: cargo did not report its host target")
 
 
-def check_no_local_paths(exe: Path) -> None:
-    """Refuses to package an executable that contains the builder's home directory."""
-    data = exe.read_bytes().lower()
-    home = str(Path.home()).lower()
-    for text in {home, home.replace("\\", "/")}:
-        if text.encode() in data or text.encode("utf-16-le") in data:
-            raise SystemExit(
-                f"error: {exe.name} contains the path of your home directory.\n"
-                "Unset RUSTFLAGS if it is set: it overrides the path remapping of this script."
-            )
+def check_no_local_paths(path: Path) -> None:
+    """Refuses to package a file that contains folders or the user name of the builder."""
+    data = path.read_bytes().lower()
+    user = Path.home().name
+    private = {
+        "the path of your home directory": str(Path.home()),
+        "the path of this project": str(ROOT),
+        "the path of your Cargo directory": str(cargo_home(os.environ.copy())),
+        "a path with your user name": f"\\{user}\\",
+    }
+    for what, text in private.items():
+        text = text.lower()
+        for form in {text, text.replace("\\", "/"), text.replace("\\", "\\\\")}:
+            if form.encode() in data or form.encode("utf-16-le") in data:
+                raise SystemExit(
+                    f"error: {path.name} contains {what}.\n"
+                    "Unset RUSTFLAGS if it is set: it overrides the path remapping of this script."
+                )
+
+
+def write_checksum(path: Path) -> None:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    target = path.with_name(path.name + ".sha256")
+    target.write_text(f"{digest}  {path.name}\n", encoding="utf-8", newline="\n")
+    print(f"wrote {path}\n  sha256 {digest}")
 
 
 def cargo(args: argparse.Namespace) -> Path | None:
@@ -348,7 +363,6 @@ def write_setup(target: Path, exe: Path, documents: list[Path]) -> None:
 def package(exe: Path, args: argparse.Namespace) -> None:
     if not exe.exists():
         raise FileNotFoundError(f"built executable not found: {exe}")
-    check_no_local_paths(exe)
     DIST.mkdir(parents=True, exist_ok=True)
     out_exe = DIST / exe.name
     shutil.copy2(exe, out_exe)
@@ -368,6 +382,8 @@ def package(exe: Path, args: argparse.Namespace) -> None:
         shutil.copy2(ROOT / name, DIST / name)
     write_licenses(DIST / LICENSES_NAME, args)
     names = (exe.name, *documents, LICENSES_NAME)
+    for name in names:
+        check_no_local_paths(DIST / name)
     manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     version = manifest["package"]["version"]
     if args.zip:
@@ -377,11 +393,11 @@ def package(exe: Path, args: argparse.Namespace) -> None:
             # a customized catalog from running the application there.
             for name in names:
                 zf.write(DIST / name, name)
-        print(f"wrote {zip_path}")
+        write_checksum(zip_path)
     if args.installer:
         setup_path = ROOT / f"nvoxide-{version}-windows-x64-setup.exe"
         write_setup(setup_path, out_exe, [DIST / name for name in names[1:]])
-        print(f"wrote {setup_path}")
+        write_checksum(setup_path)
 
 
 def main() -> int:

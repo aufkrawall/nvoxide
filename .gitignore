@@ -3,6 +3,7 @@
 /dist/
 /nvoxide-*.zip
 /nvoxide-*-setup.exe
+/nvoxide-*.sha256
 __pycache__/
 
 # Setting catalogs, downloaded and checked by build.py

@@ -104,8 +104,8 @@ hides newer settings; About → Setting catalogs shows which one is in use. Use 
 checksums are still enforced. Use `--native-cpu` for a host-tuned binary and
 `--zip` for a distributable archive; the archive is a build output and is not
 committed to the repository. `build.py` also removes local directory names from the binary and
-refuses to package one that still contains your home directory; a plain `cargo build --release`
-does not.
+refuses to package files that still contain your home, project or Cargo folder or a path with your
+user name; a plain `cargo build --release` does not. Next to each package it writes a `.sha256` file.
 
 Direct cargo usage also works: `cargo build --release`.
 

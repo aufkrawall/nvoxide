@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 - 2026-12-28
 
 ### Fixed
 
@@ -24,7 +24,7 @@
 
 ## 0.1.0 - 2026-12-28
 
-First public version: a Rust rewrite of [Nvidia Profile Inspector](https://github.com/Orbmu2k/nvidiaProfileInspector).
+First version: a Rust rewrite of [Nvidia Profile Inspector](https://github.com/Orbmu2k/nvidiaProfileInspector).
 The entries describe the differences from the original.
 
 ### Added

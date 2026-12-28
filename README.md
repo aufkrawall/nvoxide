@@ -51,13 +51,37 @@ nvoxide is free. If you want to support its development, you can do so here:
 3. Pick a game profile at the top, change values, then click **Apply Changes**.
 
 Requires 64-bit Windows and an installed NVIDIA driver. The executable is not code-signed, so Windows
-SmartScreen may warn on the first start.
+SmartScreen may warn on the first start. See also [Antivirus warnings](#antivirus-warnings).
 
 > Changes go directly into the driver's profile database. Export your customized profiles first. Single
 > settings, a profile or all profiles can be reset to NVIDIA's defaults.
 
 At the start, nvoxide asks GitHub whether there is a newer version. It downloads and installs nothing, and the
 check can be switched off in About. Apart from that, it makes no connections to the internet.
+
+### Antivirus warnings
+
+Antivirus programs may report nvoxide although it is harmless. Such false positives are common for new
+programs with few users and no digital signature, especially if they ask for administrator rights or, like the
+setup, carry other files inside. Names such as "generic", "heuristic", "ML" or "suspicious" usually mean a guess,
+not a known virus.
+
+If you get a warning:
+
+1. Make sure that the file comes from the [releases page](https://github.com/aufkrawall/nvoxide/releases) of this
+   project. Do not use copies from other sites.
+2. Compare its checksum with the `.sha256` file next to the download. In PowerShell:
+
+   ```powershell
+   Get-FileHash .\nvoxide-<version>-windows-x64-setup.exe
+   ```
+
+   This shows that the download is complete and unchanged, not that a program is safe.
+3. If both are right, report the file to the maker of your antivirus program as a false positive, for
+   Microsoft Defender [here](https://www.microsoft.com/en-us/wdsi/filesubmission). That helps other users too.
+
+If you allow the file, make an exception for this one file only, and leave the protection switched on. If you
+would rather not trust the download, you can [build nvoxide yourself](#building).
 
 ### Use next to Nvidia Profile Inspector
 

@@ -95,15 +95,23 @@ fn system_error(error: windows::core::Error) -> io::Error {
 }
 
 /// Like `run_as_admin`, but waits until the program has ended and returns its exit code.
-pub fn run_as_admin_and_wait(program: &Path, parameters: &str) -> io::Result<u32> {
+pub fn run_as_admin_and_wait(
+    program: &Path,
+    parameters: &str,
+    directory: Option<&Path>,
+) -> io::Result<u32> {
     let program = HSTRING::from(program);
     let parameters = HSTRING::from(parameters);
+    let directory = directory.map(HSTRING::from);
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
         lpVerb: w!("runas"),
         lpFile: PCWSTR(program.as_ptr()),
         lpParameters: PCWSTR(parameters.as_ptr()),
+        lpDirectory: directory
+            .as_ref()
+            .map_or(PCWSTR::null(), |path| PCWSTR(path.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         ..SHELLEXECUTEINFOW::default()
     };

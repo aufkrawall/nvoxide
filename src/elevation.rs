@@ -31,6 +31,19 @@ pub fn relaunch_elevated(arguments: &[String]) -> bool {
     crate::win32::run_as_admin(&exe, &quote_arguments(arguments), directory.as_deref())
 }
 
+/// Like `relaunch_elevated`, for commands without a window: waits for the result, so a script
+/// finds exported files when this process ends. Returns whether the command succeeded, or
+/// `None` if the elevated process was not started.
+#[cfg(target_os = "windows")]
+pub fn run_elevated(arguments: &[String]) -> Option<bool> {
+    let exe = std::env::current_exe().ok()?;
+    let directory = std::env::current_dir().ok();
+    let arguments = quote_arguments(arguments);
+    crate::win32::run_as_admin_and_wait(&exe, &arguments, directory.as_deref())
+        .ok()
+        .map(|code| code == 0)
+}
+
 /// Standard Windows command-line quoting (CommandLineToArgvW rules).
 #[cfg(target_os = "windows")]
 fn quote_arguments(arguments: &[String]) -> String {

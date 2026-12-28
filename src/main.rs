@@ -47,18 +47,18 @@ mod win32;
 
 use std::{env, path::PathBuf, process::ExitCode, thread};
 
-use crate::driver::{Backend, open_backend};
+use crate::driver::{Backend, customized_profiles, open_backend};
 use app::OriginalInspectorApp;
-use nip::{NipImportMode, NipProfiles, profile_to_nip};
+use nip::{NipImportMode, NipProfiles};
+use settings::ImportMode;
 
 #[derive(Debug, Default)]
 struct Cli {
     nip_files: Vec<PathBuf>,
     silent: bool,
-    merge: bool,
     /// Explicitly requested import semantics from the command line
     /// (`-mergeImport` / `-replaceImport`). Seeds the import prompt.
-    import_mode: Option<crate::settings::ImportMode>,
+    import_mode: Option<ImportMode>,
     export_customized: Option<PathBuf>,
     create_csn: Option<PathBuf>,
     show_only_csn: bool,
@@ -67,6 +67,50 @@ struct Cli {
     mock: bool,
     no_elevate: bool,
     help: bool,
+}
+
+impl Cli {
+    /// Commands that need no window.
+    fn headless(&self) -> bool {
+        self.silent || self.writes_file()
+    }
+
+    fn writes_file(&self) -> bool {
+        self.export_customized.is_some() || self.create_csn.is_some()
+    }
+
+    /// Whether a running instance can do everything that is asked for. It only imports; a file
+    /// that is written after an import has to contain its result.
+    fn can_be_forwarded(&self) -> bool {
+        !self.mock && !self.writes_file() && (!self.silent || !self.nip_files.is_empty())
+    }
+
+    fn may_change_driver(&self) -> bool {
+        !self.headless() || !self.nip_files.is_empty()
+    }
+
+    /// The running instance asks before it imports. Only an explicit mode replaces what the
+    /// user chose there last; `-silent` has one, because it never asks.
+    fn forwarded_payload(&self) -> single_instance::ForwardedPayload {
+        let mode = self
+            .import_mode
+            .or(self.silent.then_some(ImportMode::Replace));
+        single_instance::ForwardedPayload {
+            nip_files: self.nip_files.clone(),
+            merge: mode == Some(ImportMode::Merge),
+            replace: mode == Some(ImportMode::Replace),
+            silent: false,
+        }
+    }
+}
+
+/// Tells that the running instance did not take the files.
+fn report_refused(cli: &Cli) -> ExitCode {
+    eprintln!("nvoxide: {}", single_instance::REFUSED_TEXT);
+    if !cli.headless() {
+        message::show("nvoxide", single_instance::REFUSED_TEXT);
+    }
+    ExitCode::FAILURE
 }
 
 fn main() -> ExitCode {
@@ -95,18 +139,14 @@ fn main() -> ExitCode {
     // prompt, so nothing is ever applied unattended — and only when no primary
     // accepted the payload does this process fall back to the headless import
     // or to becoming the primary itself.
-    let headless = cli.silent || cli.export_customized.is_some() || cli.create_csn.is_some();
-    let request = single_instance::ForwardedPayload {
-        nip_files: cli.nip_files.clone(),
-        merge: cli.merge,
-        replace: !cli.merge,
-        silent: false,
-    };
-    if !cli.mock
-        && (!cli.nip_files.is_empty() || !headless)
-        && single_instance::forward_to_running(&request)
-    {
-        return ExitCode::SUCCESS;
+    let headless = cli.headless();
+    let request = cli.forwarded_payload();
+    if cli.can_be_forwarded() {
+        match single_instance::forward_to_running(&request) {
+            single_instance::Forwarded::Accepted => return ExitCode::SUCCESS,
+            single_instance::Forwarded::Refused => return report_refused(&cli),
+            single_instance::Forwarded::NoAnswer => {}
+        }
     }
 
     // The NVIDIA driver silently rejects writes for legacy/compatibility setting
@@ -117,10 +157,7 @@ fn main() -> ExitCode {
     // dimmed and writes explaining themselves. Read-only exports stay unelevated.
     #[cfg(target_os = "windows")]
     {
-        let headless_read_only = cli.export_customized.is_some()
-            || cli.create_csn.is_some()
-            || (cli.silent && cli.nip_files.is_empty());
-        if !cli.mock && !cli.no_elevate && !headless_read_only && !elevation::is_elevated() {
+        if !cli.mock && !cli.no_elevate && cli.may_change_driver() && !elevation::is_elevated() {
             // Lossy on purpose: a `windows_subsystem` process cannot show the
             // panic a non-UTF-8 argument would cause in `env::args`, and lossy
             // paths still reach the receiver's existence check.
@@ -128,7 +165,18 @@ fn main() -> ExitCode {
                 .skip(1)
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
-            if elevation::relaunch_elevated(&arguments) {
+            if headless {
+                match elevation::run_elevated(&arguments) {
+                    Some(true) => return ExitCode::SUCCESS,
+                    Some(false) => {
+                        eprintln!(
+                            "nvoxide: the command failed in the process with administrator rights"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    None => {}
+                }
+            } else if elevation::relaunch_elevated(&arguments) {
                 return ExitCode::SUCCESS; // the elevated twin takes over
             }
         }
@@ -151,6 +199,7 @@ fn main() -> ExitCode {
         match single_instance::start(&request) {
             single_instance::Start::First(first) => instance = Some(first),
             single_instance::Start::HandedOver => return ExitCode::SUCCESS,
+            single_instance::Start::Refused => return report_refused(&cli),
             single_instance::Start::NoAnswer => {
                 message::show(
                     "nvoxide is already running",
@@ -273,7 +322,7 @@ fn run_headless(cli: Cli) -> Result<(), String> {
 
     if !cli.nip_files.is_empty() {
         let profiles = NipProfiles::merge_files(&cli.nip_files)?;
-        let mode = if cli.merge {
+        let mode = if cli.import_mode == Some(ImportMode::Merge) {
             NipImportMode::Merge
         } else {
             NipImportMode::Replace
@@ -284,19 +333,7 @@ fn run_headless(cli: Cli) -> Result<(), String> {
     }
 
     if let Some(path) = cli.export_customized {
-        let summaries = api.all_profiles().map_err(|e| e.to_string())?;
-        let mut output = NipProfiles::default();
-        for summary in summaries {
-            let profile = api.profile(&summary.name, &[]).map_err(|e| e.to_string())?;
-            if !summary.predefined
-                || profile
-                    .settings
-                    .values()
-                    .any(|setting| setting.customized())
-            {
-                output.profiles.push(profile_to_nip(&profile, false));
-            }
-        }
+        let output = customized_profiles(api.as_mut(), &mut |_, _| {})?;
         output.write_utf16(&path)?;
         println!(
             "Exported {} customized profile(s) to {}",
@@ -375,7 +412,6 @@ fn attach_parent_console() {
 fn attach_parent_console() {}
 
 fn parse_cli() -> Cli {
-    let mut cli = Cli::default();
     // `args_os` + lossy conversion: `env::args` panics on non-UTF-8 arguments,
     // and a `windows_subsystem` process cannot show that panic. Lossy paths
     // still work — forwarding canonicalizes them and the receiver checks
@@ -384,19 +420,18 @@ fn parse_cli() -> Cli {
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
+    parse_arguments(&args)
+}
+
+fn parse_arguments(args: &[String]) -> Cli {
+    let mut cli = Cli::default();
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
         match arg.to_ascii_lowercase().as_str() {
             "-silentimport" | "-silent" | "--silent" => cli.silent = true,
-            "-replaceimport" => {
-                cli.merge = false;
-                cli.import_mode = Some(crate::settings::ImportMode::Replace);
-            }
-            "--merge" | "-merge" | "-mergeimport" => {
-                cli.merge = true;
-                cli.import_mode = Some(crate::settings::ImportMode::Merge);
-            }
+            "-replaceimport" => cli.import_mode = Some(ImportMode::Replace),
+            "--merge" | "-merge" | "-mergeimport" => cli.import_mode = Some(ImportMode::Merge),
             "-showonlycsn" => cli.show_only_csn = true,
             "-disablescan" => cli.disable_scan = true,
             "-mock" => cli.mock = true,
@@ -471,5 +506,53 @@ fn print_help() {
     ];
     for line in lines {
         println!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cli(arguments: &str) -> Cli {
+        let arguments: Vec<String> = arguments.split(' ').map(str::to_owned).collect();
+        parse_arguments(&arguments)
+    }
+
+    /// Regression: "replace" was suggested whenever `-mergeImport` was missing.
+    #[test]
+    fn a_running_instance_gets_only_an_explicit_import_mode() {
+        for (arguments, merge, replace) in [
+            ("a.nip", false, false),
+            ("a.nip -mergeImport", true, false),
+            ("a.nip -replaceImport", false, true),
+            ("a.nip -silent", false, true),
+            ("a.nip -silent -mergeImport", true, false),
+        ] {
+            let payload = cli(arguments).forwarded_payload();
+            assert_eq!(
+                (payload.merge, payload.replace),
+                (merge, replace),
+                "{arguments}"
+            );
+        }
+    }
+
+    /// Regression: with a running instance, the export was skipped; without one, the import ran
+    /// without administrator rights.
+    #[test]
+    fn an_import_with_an_export_is_done_completely() {
+        for (arguments, forwarded, changes) in [
+            ("a.nip", true, true),
+            ("-disableScan", true, true),
+            ("-silent a.nip", true, true),
+            ("-silent", false, false),
+            ("-exportCustomized out.nip", false, false),
+            ("-exportCustomized out.nip a.nip", false, true),
+            ("-silent a.nip -createCSN out.xml", false, true),
+        ] {
+            let cli = cli(arguments);
+            assert_eq!(cli.can_be_forwarded(), forwarded, "{arguments}");
+            assert_eq!(cli.may_change_driver(), changes, "{arguments}");
+        }
     }
 }

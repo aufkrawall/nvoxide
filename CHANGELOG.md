@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- **Importing or exporting from the command line:** if Windows has to ask for administrator rights, the command now ends when the work is done and reports whether it succeeded. Before, it ended at once, and an exported file did not exist yet.
+- **Import and export in one command:** both are now done by the command itself, also while the nvoxide window is open. Before, the open window took over the import, and the export was skipped. The import also asks for administrator rights now, so it no longer leaves out settings that need them.
+
 ### Fixed
 
 - **Exporting all customized profiles:** profiles that were created or changed after the last scan were missing. The export now reads the current state of all profiles.
@@ -13,6 +18,8 @@
 - **Adding or removing an application:** changes to settings that were not applied yet were lost.
 - **Refresh (Ctrl+R):** the values and profile names found by the first scan disappeared from the value lists.
 - **New profiles:** they were missing in the profile list until the next refresh. If a profile cannot be created, nvoxide returns to an existing one.
+- **Opening a .nip file while nvoxide is running:** the import suggests the mode that was used last, not always "Replace".
+- **Files that the running nvoxide cannot open:** missing files, and more than 64 at once, were left out without a message. Now nothing is imported and a message says why.
 - **Profiles whose names differ only in upper and lower case:** they shared their favorite star, the mark of the selected profile and the launcher names.
 - **"Retry connection":** after a failed start, the driver version and the names of settings could stay missing.
 

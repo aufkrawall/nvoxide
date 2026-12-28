@@ -31,6 +31,8 @@ use std::{
 
 /// The running instance answers this once it has taken over the files.
 const ACCEPTED: &[u8] = b"accepted\n";
+/// The answer if it cannot open all of them. Then it opens none.
+const REFUSED: &[u8] = b"refused\n";
 /// Refuse absurd payloads outright instead of queueing thousands of prompts.
 const MAX_FORWARDED_FILES: usize = 64;
 /// A forwarding peer that never finishes its line must not pin the accept loop.
@@ -163,21 +165,12 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
         == 0
 }
 
-/// Drops anything the primary instance must not act on: non-`.nip` paths,
-/// files that do not exist, and oversized batches.
-fn sanitize(payload: ForwardedPayload) -> Option<ForwardedPayload> {
-    let nothing_requested = payload.nip_files.is_empty();
-    let files: Vec<PathBuf> = payload
-        .nip_files
-        .into_iter()
-        .filter(|path| is_nip_file(path))
-        .take(MAX_FORWARDED_FILES)
-        .collect();
-    // Without files, the second start only wants to see the window.
-    (!files.is_empty() || nothing_requested).then_some(ForwardedPayload {
-        nip_files: files,
-        ..payload
-    })
+/// Whether the primary instance may act on a payload: it must not on non-`.nip` paths, files
+/// that do not exist, and oversized batches. Without files, the second start only wants to see
+/// the window.
+fn is_acceptable(payload: &ForwardedPayload) -> bool {
+    payload.nip_files.len() <= MAX_FORWARDED_FILES
+        && payload.nip_files.iter().all(|path| is_nip_file(path))
 }
 
 fn is_nip_file(path: &Path) -> bool {
@@ -206,7 +199,23 @@ pub enum Start {
     First(Instance),
     /// Nothing, the running instance has taken over.
     HandedOver,
+    /// Tell the user: the running instance cannot open the files, see [`REFUSED_TEXT`].
+    Refused,
     /// Tell the user: another instance runs, but does not answer.
+    NoAnswer,
+}
+
+/// Why [`Start::Refused`] or [`Forwarded::Refused`] happens.
+pub const REFUSED_TEXT: &str = "The running nvoxide could not open the files, so nothing was \
+    imported. It opens up to 64 existing .nip files at once. If it runs as administrator, it may \
+    not see network drives; copy the files to this PC then.";
+
+/// What became of files for the running instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forwarded {
+    Accepted,
+    Refused,
+    /// No instance runs, or it does not answer.
     NoAnswer,
 }
 
@@ -229,8 +238,10 @@ fn start_in(folder: &Path, payload: &ForwardedPayload, patience: Duration) -> St
         if let Some(instance) = become_first(folder) {
             return Start::First(instance);
         }
-        if forward_in(folder, payload) {
-            return Start::HandedOver;
+        match forward_in(folder, payload) {
+            Forwarded::Accepted => return Start::HandedOver,
+            Forwarded::Refused => return Start::Refused,
+            Forwarded::NoAnswer => {}
         }
         if begin.elapsed() >= patience {
             return Start::NoAnswer;
@@ -300,9 +311,11 @@ fn listen(folder: &Path) -> std::io::Result<mpsc::Receiver<ForwardedPayload>> {
                 let Some(payload) = decode_payload(&line, Some(&token)) else {
                     continue;
                 };
-                if let Some(payload) = sanitize(payload)
-                    && tx.send(payload).is_err()
-                {
+                if !is_acceptable(&payload) {
+                    let _ = (&stream).write_all(REFUSED);
+                    continue;
+                }
+                if tx.send(payload).is_err() {
                     break;
                 }
                 let _ = (&stream).write_all(ACCEPTED);
@@ -317,22 +330,24 @@ fn listen(folder: &Path) -> std::io::Result<mpsc::Receiver<ForwardedPayload>> {
     Ok(rx)
 }
 
-/// Sends a payload to the running instance. Returns whether there is one that has accepted
-/// it.
-pub fn forward_to_running(payload: &ForwardedPayload) -> bool {
-    folder().is_some_and(|folder| forward_in(&folder, payload))
+/// Sends a payload to the running instance, if there is one.
+pub fn forward_to_running(payload: &ForwardedPayload) -> Forwarded {
+    folder().map_or(Forwarded::NoAnswer, |folder| forward_in(&folder, payload))
 }
 
-fn forward_in(folder: &Path, payload: &ForwardedPayload) -> bool {
+fn forward_in(folder: &Path, payload: &ForwardedPayload) -> Forwarded {
     // Without the lock, the address is an old one.
     let runs = File::open(lock_path(folder))
         .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)));
-    runs && send(folder, payload).unwrap_or(false)
+    if !runs {
+        return Forwarded::NoAnswer;
+    }
+    send(folder, payload).unwrap_or(Forwarded::NoAnswer)
 }
 
-fn send(folder: &Path, payload: &ForwardedPayload) -> std::io::Result<bool> {
+fn send(folder: &Path, payload: &ForwardedPayload) -> std::io::Result<Forwarded> {
     let Some((port, token)) = read_address(folder) else {
-        return Ok(false);
+        return Ok(Forwarded::NoAnswer);
     };
     // Windows needs two seconds to report that nobody listens.
     let address = (Ipv4Addr::LOCALHOST, port).into();
@@ -351,12 +366,19 @@ fn send(folder: &Path, payload: &ForwardedPayload) -> std::io::Result<bool> {
     };
     let mut encoded = encode_payload(&token, &absolute);
     encoded.push('\n');
+    if encoded.len() as u64 > MAX_PAYLOAD_LINE {
+        return Ok(Forwarded::Refused);
+    }
     stream.write_all(encoded.as_bytes())?;
     let mut answer = Vec::new();
     stream
         .take(ACCEPTED.len() as u64)
         .read_to_end(&mut answer)?;
-    Ok(answer == ACCEPTED)
+    Ok(match answer.as_slice() {
+        ACCEPTED => Forwarded::Accepted,
+        REFUSED => Forwarded::Refused,
+        _ => Forwarded::NoAnswer,
+    })
 }
 
 #[cfg(test)]
@@ -411,29 +433,17 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_drops_missing_and_non_nip_paths() {
-        let payload = ForwardedPayload {
-            nip_files: vec![
-                PathBuf::from("C:/definitely/missing.nip"),
-                PathBuf::from("evil.exe"),
-            ],
-            merge: false,
-            replace: true,
-            silent: false,
-        };
-        assert!(sanitize(payload).is_none());
-
+    fn missing_and_other_files_and_large_batches_are_not_acceptable() {
         let path = std::env::temp_dir().join(format!("npi-forward-{}.nip", std::process::id()));
         std::fs::write(&path, b"<ArrayOfProfile/>").expect("write probe file");
-        let payload = ForwardedPayload {
-            nip_files: vec![path.clone(), PathBuf::from("evil.exe")],
-            merge: false,
-            replace: true,
-            silent: false,
-        };
-        let sanitized = sanitize(payload).expect("the existing .nip survives");
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(sanitized.nip_files, vec![path]);
+        let good = path.as_path();
+        let acceptable = |files: &[&Path]| is_acceptable(&payload(files));
+        assert!(acceptable(&[]));
+        assert!(acceptable(&[good; MAX_FORWARDED_FILES]));
+        assert!(!acceptable(&[good; MAX_FORWARDED_FILES + 1]));
+        assert!(!acceptable(&[good, Path::new("C:/definitely/missing.nip")]));
+        assert!(!acceptable(&[good, Path::new("evil.exe")]));
+        std::fs::remove_file(&path).expect("remove");
     }
 
     #[test]
@@ -494,6 +504,7 @@ mod tests {
         match start_in(&folder.0, &payload(&[]), Duration::ZERO) {
             Start::First(instance) => instance,
             Start::HandedOver => panic!("handed over"),
+            Start::Refused => panic!("refused"),
             Start::NoAnswer => panic!("no answer"),
         }
     }
@@ -514,10 +525,17 @@ mod tests {
         assert_eq!(files.nip_files, [file]);
 
         // Without files, only the window is wanted.
-        assert!(forward_in(&folder.0, &payload(&[])));
+        let forward = |files: &[&Path]| forward_in(&folder.0, &payload(files));
+        assert_eq!(forward(&[]), Forwarded::Accepted);
         assert!(received.try_recv().expect("payload").nip_files.is_empty());
-        // Unsuitable files are not passed on.
-        assert!(forward_in(&folder.0, &payload(&[Path::new("x.exe")])));
+        // Regression: missing files were left out, but reported as accepted.
+        let file = folder.0.join("game.nip");
+        let missing = folder.0.join("missing.nip");
+        assert_eq!(forward(&[&file, &missing]), Forwarded::Refused);
+        let second = start_in(&folder.0, &payload(&[&missing]), Duration::ZERO);
+        assert!(matches!(second, Start::Refused));
+        let long = PathBuf::from("x".repeat(MAX_PAYLOAD_LINE as usize));
+        assert_eq!(forward(&[&long]), Forwarded::Refused);
         assert!(received.try_recv().is_err());
     }
 
@@ -532,7 +550,7 @@ mod tests {
         let program = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = program.local_addr().expect("address").port();
         std::fs::write(address_path(&folder.0), format!("{port} token")).expect("write");
-        assert!(!forward_in(&folder.0, &payload(&[])));
+        assert_eq!(forward_in(&folder.0, &payload(&[])), Forwarded::NoAnswer);
         let next = first(&folder);
         assert!(next.payloads.is_some());
         drop(other);

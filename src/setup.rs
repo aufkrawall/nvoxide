@@ -450,7 +450,7 @@ impl Task {
             }
         } else {
             let program = std::env::current_exe().during(Step::Permission)?;
-            let code = win32::run_as_admin_and_wait(&program, &self.arguments())
+            let code = win32::run_as_admin_and_wait(&program, &self.arguments(), None)
                 .during(Step::Permission)?;
             if code != 0 {
                 let unknown = Failure {

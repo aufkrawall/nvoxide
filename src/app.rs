@@ -62,6 +62,8 @@ pub(crate) enum Confirmation {
     RestoreProfile(String),
     RestoreAll,
     DeleteProfile(String),
+    /// Opening another profile while changes are staged.
+    DiscardEdits(NextProfile),
     RemoveApplication {
         profile: String,
         program: crate::programs::Program,
@@ -70,6 +72,12 @@ pub(crate) enum Confirmation {
         paths: Vec<PathBuf>,
         suggested: Option<ImportMode>,
     },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum NextProfile {
+    Existing(String),
+    New(String),
 }
 
 /// A batch of `.nip` files waiting for the user to pick Replace vs Merge.
@@ -1021,7 +1029,7 @@ impl InspectorApp {
             }
             return;
         }
-        self.select_profile(GLOBAL_PROFILE_NAME.to_owned());
+        self.open_profile(GLOBAL_PROFILE_NAME.to_owned());
     }
 
     fn is_global_name(&self, name: &str) -> bool {
@@ -1321,10 +1329,25 @@ impl InspectorApp {
             .or_else(|| self.outgoing.as_ref()?.profile.as_ref())
     }
 
+    /// Whether opening another profile would lose changes. Those that are being applied are safe.
+    fn has_unsaved_edits(&self) -> bool {
+        self.profile.is_some() && !self.edits.is_empty() && !self.pending_apply
+    }
+
+    /// Opens a profile that the user has picked, but asks first if that loses changes.
     fn select_profile(&mut self, name: String) {
         if self.selected_profile == name && self.profile.is_some() {
             return;
         }
+        if self.has_unsaved_edits() {
+            self.confirmations
+                .push_back(Confirmation::DiscardEdits(NextProfile::Existing(name)));
+        } else {
+            self.open_profile(name);
+        }
+    }
+
+    fn open_profile(&mut self, name: String) {
         self.retire_profile();
         self.selected_profile = name.clone();
         self.global_selected = self.is_global_name(&name);
@@ -1821,7 +1844,20 @@ impl InspectorApp {
         });
     }
 
+    /// Creates and opens a profile. The open one stays if the name is taken.
     pub fn create_profile(&mut self, name: String) {
+        if self.profiles.iter().any(|profile| profile.name == name) {
+            let error = crate::nvapi::NvApiError::ProfileExists(name);
+            self.show_snackbar(error.to_string(), "Error");
+        } else if self.has_unsaved_edits() {
+            self.confirmations
+                .push_back(Confirmation::DiscardEdits(NextProfile::New(name)));
+        } else {
+            self.create_and_open_profile(name);
+        }
+    }
+
+    fn create_and_open_profile(&mut self, name: String) {
         self.driver.send(DriverCommand::CreateProfile(name.clone()));
         self.retire_profile();
         self.selected_profile = name;
@@ -1968,6 +2004,10 @@ impl InspectorApp {
                     program: program.clone(),
                 });
             }
+            Confirmation::DiscardEdits(next) => match next.clone() {
+                NextProfile::Existing(name) => self.open_profile(name),
+                NextProfile::New(name) => self.create_and_open_profile(name),
+            },
             Confirmation::ImportPrompt { .. } => {}
         }
     }

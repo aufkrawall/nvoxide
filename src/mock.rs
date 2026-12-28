@@ -467,10 +467,7 @@ impl crate::driver::Backend for MockNvApi {
 
     fn create_profile(&mut self, name: &str) -> Result<()> {
         if self.profiles.contains_key(name) {
-            return Err(NvApiError::Status {
-                operation: "DRS_CreateProfile",
-                status: -164,
-            });
+            return Err(NvApiError::ProfileExists(name.to_owned()));
         }
         self.ensure_profile(name);
         self.regenerate_persisted_text();

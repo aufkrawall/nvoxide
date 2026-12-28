@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Opening another profile:** if changes to the open profile were not applied yet, nvoxide asks before it discards them. Before, they were lost without a message.
+
+### Fixed
+
+- **Deleting a profile:** the buttons of the question had no effect, so no profile could be deleted.
+- **Typing a value:** the list of values closes when you press Enter.
+- **New profile with a name that exists already:** the message says so instead of showing an error number, and the open profile stays open with its changes.
+- **Commands with administrator rights:** their messages, such as the reason why an import failed, also appear when Windows had to start the command as administrator. Before, only the exit code was reported.
+- **About:** Escape closes it.
+
 ## 0.1.5 - 2026-12-28
 
 ### Changed

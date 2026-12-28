@@ -450,9 +450,8 @@ fn live_driver_profiles_can_be_created_and_deleted() {
         );
     }
     let used = simulation.api.profiles().expect("profiles")[5].name.clone();
-    println!(
-        "{:?}",
-        simulation.api.create_profile(&used).expect_err("used")
+    assert!(
+        matches!(simulation.api.create_profile(&used), Err(NvApiError::ProfileExists(name)) if name == used)
     );
     assert!(
         simulation

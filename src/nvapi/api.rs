@@ -12,8 +12,9 @@ use super::{
     dump::Dump,
     ffi::{
         Driver, NVAPI_EXECUTABLE_ALREADY_IN_USE, NVAPI_INVALID_USER_PRIVILEGE,
-        NVAPI_SETTING_NOT_FOUND, NVAPI_UNICODE_STRING_MAX, NvApplicationV4, NvProfile, NvSetting,
-        NvSettingValue, Profile, Session, VALUE_RAW_SIZE, WideName, check,
+        NVAPI_PROFILE_NAME_IN_USE, NVAPI_SETTING_NOT_FOUND, NVAPI_UNICODE_STRING_MAX,
+        NvApplicationV4, NvProfile, NvSetting, NvSettingValue, Profile, Session, VALUE_RAW_SIZE,
+        WideName, check,
     },
 };
 use crate::{
@@ -474,8 +475,15 @@ impl Backend for NvApi {
     }
 
     fn create_profile(&mut self, name: &str) -> Result<()> {
-        let name = wide(name)?;
-        self.change(|_, session| session.create_profile(as_name(&name)?).map(|_| true))
+        let wide_name = wide(name)?;
+        self.change(
+            |_, session| match session.create_profile(as_name(&wide_name)?) {
+                Err(NvApiError::Status { status, .. }) if status == NVAPI_PROFILE_NAME_IN_USE => {
+                    Err(NvApiError::ProfileExists(name.to_owned()))
+                }
+                created => created.map(|_| true),
+            },
+        )
     }
 
     fn delete_profile(&mut self, name: &str) -> Result<()> {

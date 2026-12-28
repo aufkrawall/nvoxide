@@ -46,6 +46,8 @@ pub enum NvApiError {
          the driver refuses compatibility-setting writes from non-elevated processes (NVAPI status {status})"
     )]
     SettingNeedsElevation { setting_id: u32, status: i32 },
+    #[error("a profile named “{0}” already exists")]
+    ProfileExists(String),
     #[error("profile not found: {0}")]
     ProfileNotFound(String),
     #[error(

@@ -3527,6 +3527,7 @@ impl OriginalInspectorApp {
                     self.inner.edit_text.insert(id, canonical.clone());
                     ui.memory_mut(|memory| memory.surrender_focus(edit_id));
                 } else if pressed_enter && focused {
+                    self.inner.value_menu = None;
                     if typed.trim() != canonical.trim() {
                         match parse_value_input(ty, candidates, &typed) {
                             Some(value) => {
@@ -5264,6 +5265,15 @@ fn value_display_text(
 
 impl OriginalInspectorApp {
     fn dialogs(&mut self, ctx: &egui::Context) {
+        // Escape closes one dialog at a time, and the others first.
+        let others_open = self.inner.create_profile_open
+            || self.inner.add_application_open
+            || self.inner.import_problems.is_some()
+            || self.inner.bit_editor.is_some()
+            || !self.inner.confirmations.is_empty();
+        if !others_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.inner.about_open = false;
+        }
         create_profile_dialog(self, ctx);
         add_application_dialog(self, ctx);
         import_problems_dialog(&mut self.inner, ctx);
@@ -5860,8 +5870,22 @@ fn confirmation_dialogs(app: &mut InspectorApp, ctx: &egui::Context) {
             );
             egui::Modal::new(egui::Id::unique("confirm-delete-profile"))
                 .frame(frame)
-                .show(ctx, move |ui| {
-                    ui.label(prompt.clone());
+                .show(ctx, |ui| {
+                    ui.label(prompt);
+                    dialog_buttons(ui, &theme, &mut result);
+                })
+        }
+        Confirmation::DiscardEdits(next) => {
+            let (NextProfile::Existing(name) | NextProfile::New(name)) = next;
+            let prompt = format!(
+                "Discard {} change(s) to “{}” that were not applied, and open “{name}”?",
+                app.edits.len(),
+                app.selected_profile
+            );
+            egui::Modal::new(egui::Id::unique("confirm-discard-edits"))
+                .frame(frame)
+                .show(ctx, |ui| {
+                    ui.label(prompt);
                     dialog_buttons(ui, &theme, &mut result);
                 })
         }
@@ -6066,7 +6090,7 @@ fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context) {
                 ("Ctrl+R", "Rescan profiles"),
                 ("Ctrl+D", "Add the open profile to the favorites or remove it"),
                 ("Ctrl+Alt+D", "Toggle developer mode"),
-                ("Esc", "Clear the search field"),
+                ("Esc", "Close a dialog or list, or clear the search field"),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -7034,6 +7058,245 @@ mod ui_tests {
         );
         // The global profile has no star, so the whole row opens it.
         assert_eq!(click_picker_row(ProfileKind::Global, 382.0), (true, false));
+    }
+
+    /// The whole window with the mock driver, used like by a person.
+    struct WindowTest {
+        ctx: egui::Context,
+        app: OriginalInspectorApp,
+        time: f64,
+        texts: Vec<(String, Rect)>,
+    }
+
+    impl WindowTest {
+        fn open(profile: &str) -> Self {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let driver = DriverClient::spawn(true);
+            let app = OriginalInspectorApp::new_with_forwarding(
+                &cc,
+                driver,
+                Vec::new(),
+                false,
+                true,
+                true,
+                None,
+                None,
+            );
+            let mut test = Self {
+                ctx,
+                app,
+                time: 0.0,
+                texts: Vec::new(),
+            };
+            test.wait(|app| app.profile.is_some());
+            test.app.inner.select_profile(profile.into());
+            test.wait(|app| app.profile.is_some());
+            test
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.1;
+            let input = egui::RawInput {
+                time: Some(self.time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 920.0))),
+                events,
+                ..Default::default()
+            };
+            let Self { ctx, app, .. } = self;
+            let mut output = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                app.inner.poll_driver(&ctx);
+                app.inner.handle_shortcuts(&ctx);
+                app.show_upstream(&ctx, ui);
+            });
+            output.textures_delta.clear();
+            self.texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+
+        /// Draws frames until the driver has done something.
+        fn wait(&mut self, done: impl Fn(&InspectorApp) -> bool) {
+            let start = std::time::Instant::now();
+            while !done(&self.app.inner) {
+                assert!(
+                    start.elapsed().as_secs() < 20,
+                    "{}",
+                    self.app.inner.status_note
+                );
+                self.frame(Vec::new());
+            }
+            self.frame(Vec::new());
+            self.frame(Vec::new());
+        }
+
+        fn shows(&self, text: &str) -> bool {
+            self.texts.iter().any(|(shown, _)| shown == text)
+        }
+
+        /// Clicks the text that was drawn last, so the topmost one.
+        fn click(&mut self, text: &str) {
+            let found = self.texts.iter().rfind(|(shown, _)| shown == text);
+            let pos = found
+                .unwrap_or_else(|| panic!("{text} is not shown"))
+                .1
+                .center();
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            self.frame(Vec::new());
+        }
+
+        fn key(&mut self, key: egui::Key) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            self.frame(Vec::new());
+        }
+    }
+
+    /// Regression: the answer went into a copy, so no profile could be deleted.
+    #[test]
+    fn a_profile_can_be_deleted_in_the_window() {
+        const NAME: &str = "_MY_CUSTOM_PROFILE";
+        let mut test = WindowTest::open(NAME);
+        test.click("Delete");
+        test.click("No");
+        assert!(test.app.inner.confirmations.is_empty());
+        assert_eq!(test.app.inner.selected_profile, NAME);
+
+        test.click("Delete");
+        test.click("Yes");
+        test.wait(|app| app.profile.is_some() && !app.profiles.iter().any(|p| p.name == NAME));
+        assert!(test.app.inner.global_selected);
+    }
+
+    /// Regression: staged changes were lost without a word.
+    #[test]
+    fn opening_another_profile_asks_before_staged_changes_are_lost() {
+        let mut test = WindowTest::open("Starfield");
+        test.app
+            .inner
+            .stage_value(0x1095_DEF8, SettingValue::Dword(7));
+        test.app.inner.select_profile("Control".into());
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        test.click("No");
+        assert_eq!(test.app.inner.selected_profile, "Starfield");
+        assert_eq!(test.app.inner.edits.len(), 1);
+
+        test.app.inner.create_profile("New".into());
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        test.key(egui::Key::Escape);
+        assert!(test.app.inner.confirmations.is_empty());
+        assert_eq!(test.app.inner.edits.len(), 1);
+
+        test.app.inner.select_profile("Control".into());
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        test.click("Yes");
+        test.wait(|app| app.profile.is_some());
+        assert_eq!(test.app.inner.selected_profile, "Control");
+        assert!(test.app.inner.edits.is_empty());
+    }
+
+    /// Regression: only the number of the driver's error was shown, and another profile opened.
+    #[test]
+    fn a_taken_profile_name_is_explained_and_changes_nothing() {
+        let mut test = WindowTest::open("Starfield");
+        test.app
+            .inner
+            .stage_value(0x1095_DEF8, SettingValue::Dword(7));
+        test.app.inner.create_profile("Control".into());
+        test.frame(Vec::new());
+        let (message, ..) = test.app.inner.snackbar.clone().expect("message");
+        assert_eq!(message, "a profile named “Control” already exists");
+        assert_eq!(test.app.inner.selected_profile, "Starfield");
+        assert!(test.app.inner.profile.is_some());
+        assert_eq!(test.app.inner.edits.len(), 1);
+    }
+
+    /// Regression: the list stayed open.
+    #[test]
+    fn enter_takes_a_typed_value_and_closes_the_list() {
+        const VERTICAL_SYNC: u32 = 0x00A8_79CF;
+        let mut test = WindowTest::open("Starfield");
+        test.app.inner.search = "vertical sync".into();
+        test.app.inner.selected_setting_id = Some(VERTICAL_SYNC);
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        let value = test.app.inner.edit_text[&VERTICAL_SYNC].clone();
+        // The number is also in the column to the right, so take the first one.
+        let pos = test.texts.iter().find(|(shown, _)| *shown == value);
+        let pos = pos.expect("value").1.center();
+        for pressed in [true, false] {
+            test.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        test.frame(Vec::new());
+        assert!(test.app.inner.value_menu.is_some());
+        test.app
+            .inner
+            .edit_text
+            .insert(VERTICAL_SYNC, "Force off".into());
+        test.key(egui::Key::Enter);
+        assert!(matches!(
+            test.app.inner.edits.settings.get(&VERTICAL_SYNC),
+            Some(crate::model::SettingEdit::Set {
+                value: SettingValue::Dword(0x0841_6747),
+                ..
+            })
+        ));
+        assert!(test.app.inner.value_menu.is_none());
+    }
+
+    /// Regression: only its button closed it.
+    #[test]
+    fn escape_closes_about_after_the_dialogs_above_it() {
+        let mut test = WindowTest::open("_MY_CUSTOM_PROFILE");
+        test.app.inner.about_open = true;
+        test.frame(Vec::new());
+        // The first frame only measures the window.
+        test.frame(Vec::new());
+        assert!(test.shows("About nvoxide"));
+        test.app
+            .inner
+            .confirmations
+            .push_back(Confirmation::RestoreAll);
+        test.frame(Vec::new());
+        test.key(egui::Key::Escape);
+        assert!(test.app.inner.confirmations.is_empty());
+        assert!(test.app.inner.about_open);
+        test.key(egui::Key::Escape);
+        assert!(!test.app.inner.about_open);
     }
 
     #[test]

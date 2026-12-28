@@ -40,6 +40,8 @@ pub(crate) struct NpiTheme {
     pub border_strong: Color32,
     /// Hovered settings row.
     pub row_hover: Color32,
+    /// Hovered entry of a popup, whose surface is too close to `row_hover`.
+    pub popup_hover: Color32,
     /// Selected settings row / description panel / footer chips.
     pub panel_bg: Color32,
     /// Dropdown popup surface.
@@ -72,6 +74,7 @@ impl NpiTheme {
             border: Color32::from_rgb(0x35, 0x3A, 0x45),
             border_strong: Color32::from_rgb(0x45, 0x4B, 0x58),
             row_hover: Color32::from_rgb(0x1B, 0x20, 0x28),
+            popup_hover: Color32::from_rgb(0x0F, 0x12, 0x17),
             panel_bg: Color32::from_rgb(0x35, 0x3A, 0x45),
             popup_bg: Color32::from_rgb(0x1E, 0x23, 0x2B),
             titlebar_text: Color32::from_rgb(0xF0, 0xF2, 0xF5),
@@ -99,6 +102,7 @@ impl NpiTheme {
             border: Color32::from_rgb(0x2C, 0x35, 0x45),
             border_strong: Color32::from_rgb(0x3B, 0x46, 0x59),
             row_hover: Color32::from_rgb(0x17, 0x1D, 0x29),
+            popup_hover: Color32::from_rgb(0x0B, 0x0F, 0x18),
             panel_bg: Color32::from_rgb(0x2C, 0x35, 0x45),
             popup_bg: Color32::from_rgb(0x18, 0x1E, 0x2A),
             titlebar_text: Color32::from_rgb(0xEC, 0xF0, 0xF7),
@@ -126,6 +130,7 @@ impl NpiTheme {
             border: Color32::from_rgb(0xC3, 0xC9, 0xD4),
             border_strong: Color32::from_rgb(0x9A, 0xA3, 0xB2),
             row_hover: Color32::from_rgb(0xE5, 0xE9, 0xF0),
+            popup_hover: Color32::from_rgb(0xD6, 0xDD, 0xE7),
             panel_bg: Color32::from_rgb(0xDF, 0xE4, 0xEC),
             popup_bg: Color32::WHITE,
             titlebar_text: Color32::from_rgb(0xF2, 0xF4, 0xF8),
@@ -153,6 +158,7 @@ impl NpiTheme {
             border: Color32::from_rgb(0xD0, 0xD5, 0xDD),
             border_strong: Color32::from_rgb(0xA8, 0xB0, 0xBD),
             row_hover: Color32::from_rgb(0xEA, 0xED, 0xF2),
+            popup_hover: Color32::from_rgb(0xDB, 0xE0, 0xE8),
             panel_bg: Color32::from_rgb(0xE4, 0xE7, 0xED),
             popup_bg: Color32::WHITE,
             titlebar_text: Color32::from_rgb(0xF7, 0xF8, 0xFA),
@@ -3500,7 +3506,8 @@ impl OriginalInspectorApp {
             if let Some(open_menu) = &mut menu {
                 let labels: Vec<&str> = candidates
                     .iter()
-                    .map(|option| option.display_text.as_str())
+                    .map(|option| option.list_text.as_ref().unwrap_or(&option.display_text))
+                    .map(String::as_str)
                     .collect();
                 let current = candidates
                     .iter()
@@ -4113,7 +4120,7 @@ fn flyout_check(ui: &mut Ui, theme: &NpiTheme, label: &str, checked: bool) -> bo
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
     let hovered = hovers(ui, rect);
     if hovered {
-        ui.painter().rect_filled(rect, 4.0, theme.row_hover);
+        ui.painter().rect_filled(rect, 4.0, theme.popup_hover);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let box_rect = Rect::from_center_size(
@@ -4672,7 +4679,7 @@ fn picker_row(
     let highlighted = picked || hovers(ui, rect);
     if highlighted || selected {
         let fill = if highlighted {
-            theme.row_hover
+            theme.popup_hover
         } else {
             theme.panel_bg
         };
@@ -5580,7 +5587,7 @@ fn bit_editor_dialog(app: &mut OriginalInspectorApp, ctx: &egui::Context) {
                         );
                         let hovered = hovers(ui, rect);
                         if hovered {
-                            ui.painter().rect_filled(rect, 4.0, theme.row_hover);
+                            ui.painter().rect_filled(rect, 4.0, theme.popup_hover);
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         let box_rect = Rect::from_center_size(
@@ -6127,6 +6134,7 @@ mod ui_tests {
     fn options() -> Vec<DropdownOption> {
         vec![DropdownOption {
             display_text: "Enabled".into(),
+            list_text: None,
             key: "d1".into(),
             kind: ValueKindSel::Dword,
             dword: 1,

@@ -1446,7 +1446,10 @@ impl InspectorApp {
         if let Some(edit) = self.edits.settings.get(&id) {
             return match edit {
                 SettingEdit::Set { value, .. } => Some(value.clone()),
-                SettingEdit::Reset => None,
+                SettingEdit::Reset => {
+                    let profile = self.profile.as_ref()?;
+                    profile.value_after_reset(id).cloned()
+                }
             };
         }
         self.profile
@@ -2281,7 +2284,10 @@ fn find_ascii_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
 /// One selectable entry of the merged predefined-value dropdown.
 #[derive(Debug, Clone)]
 pub(crate) struct DropdownOption {
+    /// What the row shows for this value.
     display_text: String,
+    /// What the list shows, if it says more.
+    list_text: Option<String>,
     key: String,
     kind: ValueKindSel,
     dword: u32,
@@ -2353,8 +2359,19 @@ fn option_from_sourced(value: &crate::meta::SourcedValue, prefix_raw: bool) -> D
         } else {
             name.clone()
         };
+    // A number without a name lists the profiles that use it, which is too much for the row.
+    let used_by = value.source != crate::meta::Source::Scanned
+        && name
+            .strip_prefix(&text)
+            .is_some_and(|rest| rest.starts_with(" ("));
+    let (display_text, list_text) = if used_by {
+        (text, Some(name.clone()))
+    } else {
+        (display_text, None)
+    };
     DropdownOption {
         display_text,
+        list_text,
         key,
         kind,
         dword: match value.value {
@@ -2697,6 +2714,7 @@ mod tests {
                 .iter()
                 .map(|state| (state.id, state.clone()))
                 .collect(),
+            inherited: HashMap::new(),
         }
     }
 

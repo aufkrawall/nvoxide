@@ -238,10 +238,18 @@ fn live_driver_settings_can_be_changed_and_reset() {
     let mut simulation = Simulation::start();
     let ids = simulation.api.available_setting_ids().expect("ids");
     let described = simulation.api.describe_settings(&ids);
-    let types: BTreeMap<u32, SettingType> = described
+    let mut types: BTreeMap<u32, SettingType> = described
         .iter()
         .filter_map(|(id, entry)| Some((*id, type_from_raw(entry.reported_type_raw).ok()?)))
         .collect();
+    // The driver's list has no settings that need administrator rights.
+    if simulation.api.elevated {
+        for profile in simulation.all() {
+            for state in profile.settings.values() {
+                types.entry(state.id).or_insert(state.setting_type);
+            }
+        }
+    }
     let games = simulation.api.profiles().expect("profiles");
     let game = games
         .iter()
@@ -310,6 +318,66 @@ fn live_driver_settings_can_be_changed_and_reset() {
     );
     println!("{wrong:#?}");
     assert!(wrong.is_empty() && changed > 0);
+}
+
+/// The window shows these values before the reset is applied.
+#[test]
+#[ignore = "needs an NVIDIA driver"]
+fn live_driver_reports_the_values_after_a_reset() {
+    let mut simulation = Simulation::start();
+    let mut ids = simulation.api.available_setting_ids().expect("ids");
+    // Some settings are missing in that list.
+    ids.extend(simulation.contents("Fortnite").settings.keys());
+    let edit = |id, edit| ProfileEdits {
+        settings: [(id, edit)].into(),
+    };
+    let set = |value| SettingEdit::Set {
+        setting_type: SettingType::Dword,
+        value: SettingValue::Dword(value),
+    };
+    let global = "Global Driver Profile";
+    let states = simulation.api.profile("Fortnite", &ids).expect("profile");
+    let mut ids_to_try: Vec<u32> = states
+        .settings
+        .values()
+        .filter(|state| state.setting_type == SettingType::Dword)
+        .map(|state| state.id)
+        .collect();
+    ids_to_try.sort_unstable();
+    let (mut own, mut inherited) = (0, 0);
+    for id in ids_to_try {
+        // Also with a value of the user in the global profile, which applies then.
+        if simulation
+            .api
+            .apply_edits(global, &edit(id, set(3)))
+            .is_err()
+            || simulation
+                .api
+                .apply_edits("Fortnite", &edit(id, set(2)))
+                .is_err()
+        {
+            continue;
+        }
+        let before = simulation.api.profile("Fortnite", &ids).expect("profile");
+        let expected = before.value_after_reset(id).cloned();
+        let reset = edit(id, SettingEdit::Reset);
+        simulation
+            .api
+            .apply_edits("Fortnite", &reset)
+            .expect("reset");
+        let after = simulation.api.profile("Fortnite", &ids).expect("profile");
+        let found = after.settings.get(&id);
+        let found = found.map(|state| state.effective_value().clone());
+        assert_eq!(expected, found, "0x{id:08X}");
+        if before.settings[&id].predefined_valid {
+            own += 1;
+        } else {
+            inherited += 1;
+            assert_eq!(found, Some(SettingValue::Dword(3)), "0x{id:08X}");
+        }
+    }
+    println!("{own} values of NVIDIA, {inherited} inherited");
+    assert!(own > 0 && inherited > 0);
 }
 
 #[test]

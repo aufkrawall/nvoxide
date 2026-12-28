@@ -204,6 +204,22 @@ pub struct ProfileData {
     pub summary: ProfileSummary,
     pub applications: Vec<Application>,
     pub settings: HashMap<u32, SettingState>,
+    /// What applies instead of the user's values for which NVIDIA has none in this profile.
+    pub inherited: HashMap<u32, SettingValue>,
+}
+
+impl ProfileData {
+    /// The value that a reset of the setting gives, if it is known.
+    pub fn value_after_reset(&self, id: u32) -> Option<&SettingValue> {
+        let state = self.settings.get(&id)?;
+        if !state.customized() {
+            Some(state.effective_value())
+        } else if state.predefined_valid {
+            Some(&state.predefined_value)
+        } else {
+            self.inherited.get(&id)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

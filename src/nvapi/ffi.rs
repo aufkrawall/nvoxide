@@ -302,7 +302,11 @@ impl Functions {
             enum_setting_values: required!("DRS_EnumAvailableSettingValues", 0x2EC3_9F90),
             setting_name: required!("DRS_GetSettingNameFromId", 0x1EB1_3791, 0xD61C_BE6E),
             delete_setting: required!("DRS_DeleteProfileSetting", 0xD20D_29DF, 0xE4A2_6362),
-            restore_setting: required!("DRS_RestoreProfileDefaultSetting", 0x53F0_381E),
+            restore_setting: required!(
+                "DRS_RestoreProfileDefaultSetting",
+                0x7DD5_B261,
+                0x53F0_381E
+            ),
             restore_all: required!("DRS_RestoreAllDefaults", 0x5927_B094),
             restore_profile: required!("DRS_RestoreProfileDefault", 0xFA5F_6134),
         })

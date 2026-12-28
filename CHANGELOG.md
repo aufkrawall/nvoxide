@@ -7,6 +7,10 @@
 - **"Another instance appears to be running":** nvoxide did not start if another program, another Windows user or nvoxide with `-mock` used the same network port. It no longer depends on a certain port.
 - **Starting nvoxide a second time:** the open window comes to the front, also when it is minimized, and before Windows asks for administrator rights again.
 - **Message when nvoxide does not respond:** it follows the dark or light mode of Windows and is sharp on scaled displays.
+- **Resetting settings that need administrator rights:** some of them kept their value, without an error message.
+- **Resetting a setting:** until the change was applied, the row showed zero instead of the value that NVIDIA or the global profile gives it.
+- **Value lists:** a number that is used by profiles is listed once with the names of the profiles, not a second time without them.
+- **Profile list:** the entry under the mouse stands out clearly from the background.
 - **Update check:** its result shows immediately, not only after the next mouse movement or key press.
 
 ## 0.1.1 - 2026-12-28

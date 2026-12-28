@@ -149,23 +149,31 @@ impl NvApi {
         let status =
             session.set_setting(profile, id, type_to_raw(ty), &value_to_raw(ty, value)?)?;
         if status == NVAPI_SETTING_NOT_FOUND || status == NVAPI_INVALID_USER_PRIVILEGE {
-            // The driver does not accept this setting id. When unelevated that
-            // is usually the process-token gate on legacy settings (verified:
-            // the very same writes succeed once elevated); elevated it means
-            // the driver no longer exposes the id at all.
-            return Err(if self.elevated {
-                NvApiError::SettingUnsupported {
-                    setting_id: id,
-                    status,
-                }
-            } else {
-                NvApiError::SettingNeedsElevation {
-                    setting_id: id,
-                    status,
-                }
-            });
+            return Err(self.not_accepted(id, status));
         }
         check(status, "DRS_SetSetting")
+    }
+
+    /// Gives a setting the value of NVIDIA back, or removes it if there is none.
+    fn reset_setting(&self, session: &mut Session, profile: Profile, id: u32) -> Result<()> {
+        let status = session.restore_setting(profile, id)?;
+        match status {
+            // There is nothing to reset.
+            NVAPI_SETTING_NOT_FOUND => Ok(()),
+            NVAPI_INVALID_USER_PRIVILEGE => Err(self.not_accepted(id, status)),
+            _ => check(status, "DRS_RestoreProfileDefaultSetting"),
+        }
+    }
+
+    /// The driver does not accept this setting id. When unelevated that is usually the
+    /// process-token gate on legacy settings (verified: the very same writes succeed once
+    /// elevated); elevated it means the driver no longer exposes the id at all.
+    fn not_accepted(&self, setting_id: u32, status: i32) -> NvApiError {
+        if self.elevated {
+            NvApiError::SettingUnsupported { setting_id, status }
+        } else {
+            NvApiError::SettingNeedsElevation { setting_id, status }
+        }
     }
 
     fn import_profile(
@@ -196,20 +204,23 @@ impl NvApi {
             for setting in self.own_settings(session, handle, &profile.profile_name)? {
                 if setting.customized() && !wanted.iter().any(|item| item.setting_id == setting.id)
                 {
-                    reset_setting(session, handle, setting.id)?;
+                    let result = self.reset_setting(session, handle, setting.id);
+                    report.count_refused(result)?;
                 }
             }
         }
         for setting in &profile.settings.items {
             let value = nip_setting_value(setting).map_err(NvApiError::InvalidValue)?;
             let ty = setting.value_type.into();
-            match self.set_setting(session, handle, setting.setting_id, ty, &value) {
-                // Skip settings the running driver does not accept right now
-                // (removed from the driver, or the process runs unelevated).
-                Err(NvApiError::SettingUnsupported { .. }) => report.unknown_settings += 1,
-                Err(NvApiError::SettingNeedsElevation { .. }) => report.restricted_settings += 1,
-                result => result?,
-            }
+            // Skip settings the running driver does not accept right now
+            // (removed from the driver, or the process runs unelevated).
+            report.count_refused(self.set_setting(
+                session,
+                handle,
+                setting.setting_id,
+                ty,
+                &value,
+            ))?;
         }
         Ok(())
     }
@@ -352,10 +363,25 @@ impl Backend for NvApi {
             }
         }
         settings.shrink_to_fit();
+        let mut inherited = HashMap::new();
+        let global = session.global_profile().ok();
+        if let Some(global) = global.filter(|global| *global != handle) {
+            for state in settings.values() {
+                if !state.customized() || state.predefined_valid {
+                    continue;
+                }
+                if let Ok(Some(setting)) = session.setting(global, state.id) {
+                    let name = "Global Driver Profile";
+                    let state = setting_to_model(setting, name, internal)?;
+                    inherited.insert(state.id, state.effective_value().clone());
+                }
+            }
+        }
         Ok(ProfileData {
             summary,
             applications,
             settings,
+            inherited,
         })
     }
 
@@ -366,22 +392,19 @@ impl Backend for NvApi {
         self.change(|api, session| {
             let handle = find_profile(session, profile)?;
             for (&id, edit) in &edits.settings {
-                match edit {
-                    // Name the offending row: a failed write inside a
-                    // multi-edit batch is otherwise unattributable.
+                let result = match edit {
                     SettingEdit::Set {
                         setting_type,
                         value,
-                    } => api
-                        .set_setting(session, handle, id, *setting_type, value)
-                        .map_err(|error| NvApiError::SettingWrite {
-                            setting_id: id,
-                            source: Box::new(error),
-                        })?,
-                    SettingEdit::Reset => {
-                        reset_setting(session, handle, id)?;
-                    }
-                }
+                    } => api.set_setting(session, handle, id, *setting_type, value),
+                    SettingEdit::Reset => api.reset_setting(session, handle, id),
+                };
+                // Name the offending row: a failed write inside a multi-edit batch is
+                // otherwise unattributable.
+                result.map_err(|error| NvApiError::SettingWrite {
+                    setting_id: id,
+                    source: Box::new(error),
+                })?;
             }
             Ok(true)
         })
@@ -681,6 +704,18 @@ fn application(raw: &NvApplicationV4) -> Application {
     }
 }
 
+impl ImportReport {
+    /// Counts what the driver does not accept; other errors stay errors.
+    fn count_refused(&mut self, result: Result<()>) -> Result<()> {
+        match result {
+            Err(NvApiError::SettingUnsupported { .. }) => self.unknown_settings += 1,
+            Err(NvApiError::SettingNeedsElevation { .. }) => self.restricted_settings += 1,
+            result => result?,
+        }
+        Ok(())
+    }
+}
+
 impl Database for Session {
     type Profile = Profile;
 
@@ -715,12 +750,6 @@ impl Database for Session {
         let name = wide_to_string(&self.info(owner)?.profile_name);
         Ok(Some((owner, name)))
     }
-}
-
-/// Gives a setting the value of NVIDIA back, or removes it if there is none.
-fn reset_setting(session: &mut Session, profile: Profile, id: u32) -> Result<bool> {
-    let status = session.restore_setting(profile, id)?;
-    was_present(status, "DRS_RestoreProfileDefaultSetting")
 }
 
 /// Settings the running driver no longer exposes count as absent.

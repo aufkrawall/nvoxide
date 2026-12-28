@@ -293,9 +293,18 @@ impl crate::driver::Backend for MockNvApi {
             }
         }
 
+        let global = self.profile_index_by_name(GLOBAL_NAME);
+        let inherited = global
+            .filter(|global| *global != index)
+            .into_iter()
+            .flat_map(|global| &self.store[global].settings)
+            .map(|(id, state)| (*id, state.effective_value().clone()))
+            .collect();
+
         Ok(ProfileData {
             summary,
             applications,
+            inherited,
             settings: settings.into_iter().collect(),
         })
     }

@@ -1278,7 +1278,11 @@ impl DrsMetaService {
                 seen.into_iter().map(|(_, value)| value).collect()
             };
 
-        let mut ordered = merged;
+        let mut ordered = if options.merge_distinct_values {
+            join_unnamed_with_profiles(merged)
+        } else {
+            merged
+        };
         ordered.sort_by(|a, b| {
             a.source
                 .cmp(&b.source)
@@ -1568,6 +1572,37 @@ fn merge_with_app_lists(collected: Vec<SourcedValue>) -> Vec<SourcedValue> {
     output
 }
 
+/// A value without a name of its own is only a number. If the profile scan has found it, too,
+/// the list would show the number twice, once with the profiles; one entry says it all.
+fn join_unnamed_with_profiles(mut values: Vec<SourcedValue>) -> Vec<SourcedValue> {
+    let mut scanned: HashMap<String, String> = values
+        .iter()
+        .filter(|value| value.source == Source::Scanned)
+        .map(|value| (value.value.key(), value.name.clone()))
+        .collect();
+    let mut joined = std::collections::HashSet::new();
+    for value in &mut values {
+        if value.source == Source::Scanned {
+            continue;
+        }
+        let key = value.value.key();
+        // Texts are always shown without the profiles.
+        let is_text = matches!(value.value, SourcedValueKind::String(_));
+        let unnamed = scanned.get(&key).is_some_and(|name| {
+            name.strip_prefix(&value.name)
+                .is_some_and(|rest| rest.starts_with(" ("))
+        });
+        if unnamed && let Some(name) = scanned.remove(&key) {
+            value.name = name;
+            joined.insert(key);
+        } else if is_text && scanned.contains_key(&key) {
+            joined.insert(key);
+        }
+    }
+    values.retain(|value| value.source != Source::Scanned || !joined.contains(&value.value.key()));
+    values
+}
+
 /// Pulls the trailing "(ProfileA, ProfileB)" out of a scanned value label.
 fn extract_app_list(name: &str) -> Option<String> {
     let open = name.find('(')?;
@@ -1809,6 +1844,51 @@ mod tests {
         );
         assert!(meta.dword_values.iter().any(|value| value.name == "Off"));
         assert!(meta.dword_values.iter().any(|value| value.name == "On"));
+    }
+
+    /// Regression: numbers without a name were listed twice, with and without the profiles.
+    #[test]
+    fn a_number_is_listed_once_with_its_profiles() {
+        let value = |source, pos, name: &str, value| SourcedValue {
+            source,
+            pos,
+            name: name.into(),
+            value: SourcedValueKind::Dword(value),
+        };
+        let list = || {
+            vec![
+                value(Source::Driver, 0, "0x00000001", 1),
+                value(Source::Driver, 1, "0x00000002", 2),
+                value(Source::Custom, 0, "Enabled", 3),
+                value(Source::Scanned, 0, "0x00000002 (GameA, GameB)", 2),
+                value(Source::Scanned, 1, "0x00000003 (GameC)", 3),
+                value(Source::Scanned, 2, "0x00000004 (GameD)", 4),
+            ]
+        };
+        let names = |service: &DrsMetaService| {
+            let values = service.aggregate(list(), |_| None);
+            let mut names: Vec<_> = values.into_iter().map(|value| value.name).collect();
+            names.sort();
+            names
+        };
+        let mut service = service_for_test();
+        assert_eq!(
+            names(&service),
+            [
+                "0x00000001",
+                "0x00000002 (GameA, GameB)",
+                "0x00000003 (GameC)",
+                "0x00000004 (GameD)",
+                "Enabled",
+            ]
+        );
+        // Without merging, the user wants to see all.
+        let options = ResolutionOptions {
+            merge_distinct_values: false,
+            ..service.options().clone()
+        };
+        service.set_options(options);
+        assert_eq!(names(&service).len(), 6);
     }
 
     #[test]

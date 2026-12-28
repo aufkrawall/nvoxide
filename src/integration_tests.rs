@@ -168,6 +168,32 @@ mod tests {
         assert!(!after_reset.settings.contains_key(&0x10F1_DC81));
     }
 
+    /// Regression: a staged reset was shown as zero until it was applied.
+    #[test]
+    fn a_profile_knows_the_values_after_a_reset() {
+        let mut backend = mock();
+        let mut checked = 0;
+        for profile in backend.profiles().unwrap() {
+            let ids = backend.available_setting_ids().unwrap();
+            let before = backend.profile(&profile.name, &ids).unwrap();
+            for (&id, state) in &before.settings {
+                if !state.customized() {
+                    continue;
+                }
+                let expected = before.value_after_reset(id).cloned();
+                let edits = ProfileEdits {
+                    settings: [(id, SettingEdit::Reset)].into(),
+                };
+                backend.apply_edits(&profile.name, &edits).unwrap();
+                let after = backend.profile(&profile.name, &ids).unwrap();
+                let found = after.settings.get(&id);
+                assert_eq!(expected, found.map(|state| state.effective_value().clone()));
+                checked += 1;
+            }
+        }
+        assert!(checked > 5, "{checked}");
+    }
+
     #[test]
     fn meta_resolution_yields_names_groups_and_dropdowns() {
         use crate::meta::{

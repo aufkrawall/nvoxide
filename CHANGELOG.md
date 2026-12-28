@@ -24,7 +24,7 @@ The entries describe the differences from the original.
 - **Much faster driver access:** the driver's profile database is loaded once for consecutive operations instead of every time. On a PC with 8,000 profiles, opening a profile takes less than a millisecond instead of 140, and exporting all customized profiles about a second instead of many minutes.
 - **Quick start:** on the same PC, the settings are on screen about a quarter of a second after the start. The driver is opened while the window is being created.
 - **`nvapi64.dll` only from the Windows folder:** a file of that name next to the program is not loaded.
-- **CPU rendering:** the window is drawn without the graphics driver, and its text follows the Windows ClearType settings. `-useSoftwareRendering` is accepted and has no effect.
+- **CPU rendering:** the window is drawn without the graphics driver, and its text follows the Windows ClearType settings. Scrolling follows the refresh rate of the monitor. `-useSoftwareRendering` is accepted and has no effect.
 - **Built without Visual Studio:** the build needs only Rust and Python, neither the .NET SDK nor Microsoft's compiler, linker or Windows SDK.
 - **Own settings folder:** settings are kept in `%LOCALAPPDATA%\nvoxide`. The original's `settings.xml` is copied over on the first start and never changed. Favorite profiles are stored next to it in `nvoxide.xml`.
 - **`.nip` files keep opening in the original:** if Nvidia Profile Inspector is registered for them, nvoxide leaves that unchanged.

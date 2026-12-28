@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 - 2026-12-28
+
+### Changed
+
+- **Lists and menus:** a right click closes them without selecting anything, also when the pointer is inside. Before, this only worked outside.
+
 ## 0.1.3 - 2026-12-28
 
 ### Fixed

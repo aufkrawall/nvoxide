@@ -4586,8 +4586,10 @@ fn shield(ctx: &egui::Context) {
         });
 }
 
+/// Escape and a right click anywhere close a list without taking an entry, any other click only
+/// outside of the list and of what has opened it.
 fn dropdown_should_close(ctx: &egui::Context, area_rect: Rect, anchor_rect: Rect) -> bool {
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.secondary_clicked()) {
         return true;
     }
     if ctx.input(|i| i.pointer.any_click())
@@ -6451,10 +6453,14 @@ mod ui_tests {
         }
 
         fn click(&mut self, pos: Pos2) -> Option<usize> {
+            self.click_with(egui::PointerButton::Primary, pos)
+        }
+
+        fn click_with(&mut self, button: egui::PointerButton, pos: Pos2) -> Option<usize> {
             for pressed in [true, false] {
                 self.frame(vec![egui::Event::PointerButton {
                     pos,
-                    button: egui::PointerButton::Primary,
+                    button,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
                 }]);
@@ -6556,6 +6562,25 @@ mod ui_tests {
         let gap = MenuTest::entry(1) + Vec2::new(0.0, MENU_ROW_HEIGHT / 2.0 + 1.0);
         test.point(gap);
         assert_eq!(test.click(gap), Some(5));
+    }
+
+    /// Regression: it did so only outside of the list.
+    #[test]
+    fn a_right_click_closes_the_list_and_takes_nothing() {
+        let gap = MenuTest::entry(1) + Vec2::new(0.0, MENU_ROW_HEIGHT / 2.0 + 1.0);
+        let outside = Pos2::new(700.0, 600.0);
+        for pos in [MenuTest::entry(4), gap, MENU_ANCHOR.center(), outside] {
+            for steps in [0.0, -3.0] {
+                let mut test = MenuTest::open();
+                test.point(pos);
+                test.wheel(egui::MouseWheelUnit::Line, steps);
+                assert_eq!(test.menu.pick.is_some(), steps != 0.0);
+                assert!(!test.close);
+                let taken = test.click_with(egui::PointerButton::Secondary, pos);
+                assert_eq!(taken, None, "at {pos}, {steps} steps");
+                assert!(test.close, "at {pos}, {steps} steps");
+            }
+        }
     }
 
     #[test]

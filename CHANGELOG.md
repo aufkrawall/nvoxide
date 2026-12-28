@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Selected setting:** it no longer looks like a changed one. Bold, bright text now only marks values that you have changed.
+
 ## 0.1.6 - 2026-12-28
 
 ### Changed

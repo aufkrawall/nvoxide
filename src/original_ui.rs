@@ -3121,19 +3121,20 @@ impl OriginalInspectorApp {
 
         // Column layout mirrors the original: name | value | (undo) | hex.
         let name_x = x;
-        let name_font = if user_value || selected {
+        let name_font = if user_value {
             FontId::new(row_font, egui::FontFamily::Name("Bold".into()))
         } else {
             FontId::new(row_font, egui::FontFamily::Proportional)
         };
         // StateToColorConverter: user values read at full contrast, everything
-        // else at the secondary text color. Undocumented ids stay green so they
+        // else at the secondary text color, also when selected: the background shows
+        // the selection. Undocumented ids stay green so they
         // remain easy to spot in the "All Settings" view.
         let name_color = if unsupported {
             theme.text_dim
         } else if unknown_setting {
             theme.green
-        } else if user_value || selected {
+        } else if user_value {
             theme.text_strong
         } else {
             theme.text
@@ -3197,7 +3198,7 @@ impl OriginalInspectorApp {
             name_color,
         );
 
-        let hex_font = if user_value || selected {
+        let hex_font = if user_value {
             FontId::new(hex_font_size, egui::FontFamily::Name("MonoBold".into()))
         } else {
             FontId::new(hex_font_size, egui::FontFamily::Monospace)
@@ -3218,6 +3219,7 @@ impl OriginalInspectorApp {
                 &display_value,
                 &display_key,
                 unsupported,
+                user_value,
             );
             // Undo/reset affordance in its reserved slot between the value
             // editor and the hex column. It only lights up when there is a
@@ -3289,7 +3291,7 @@ impl OriginalInspectorApp {
         // take this row back.
         let hex_color = if unsupported {
             theme.text_dim
-        } else if user_value || selected {
+        } else if user_value {
             theme.text_strong
         } else {
             theme.text
@@ -3319,11 +3321,17 @@ impl OriginalInspectorApp {
         current: &Option<SettingValue>,
         current_key: &Option<String>,
         unsupported: bool,
+        user_value: bool,
     ) {
         let theme = self.theme();
         let density = self.density();
         let row_font = density.row_font();
         let hex_font_size = density.hex_font();
+        let text_color = if user_value {
+            theme.text_strong
+        } else {
+            theme.text
+        };
         // While a driver mutation is in flight the staged edits are about to be
         // wiped by the reload that follows it, so the editor renders
         // non-interactive: staging now would silently discard the edit.
@@ -3405,10 +3413,10 @@ impl OriginalInspectorApp {
             if !focused && *buffer != canonical {
                 buffer.clone_from(&canonical);
             }
-            let font = if current_key.is_some() {
-                FontId::new(row_font, egui::FontFamily::Name("Bold".into()))
-            } else if matches!(ty, SettingType::Binary) {
+            let font = if matches!(ty, SettingType::Binary) {
                 FontId::new(hex_font_size, egui::FontFamily::Monospace)
+            } else if user_value {
+                FontId::new(row_font, egui::FontFamily::Name("Bold".into()))
             } else {
                 FontId::new(row_font, egui::FontFamily::Proportional)
             };
@@ -3416,7 +3424,7 @@ impl OriginalInspectorApp {
                 let edit = egui::TextEdit::singleline(&mut *buffer)
                     .id(edit_id)
                     .font(font)
-                    .text_color(theme.text_strong)
+                    .text_color(text_color)
                     .frame(Frame::NONE.inner_margin(Margin {
                         left: 10,
                         right: 6,
@@ -3583,8 +3591,11 @@ impl OriginalInspectorApp {
             painter.rect_filled(rect, 6.0, theme.input_bg);
             let resp = {
                 let edit = egui::TextEdit::singleline(&mut *text)
+                    .text_color(text_color)
                     .font(if matches!(ty, SettingType::Binary) {
                         FontId::new(hex_font_size, egui::FontFamily::Monospace)
+                    } else if user_value {
+                        FontId::new(row_font, egui::FontFamily::Name("Bold".into()))
                     } else {
                         FontId::new(row_font, egui::FontFamily::Proportional)
                     })
@@ -7066,6 +7077,7 @@ mod ui_tests {
         app: OriginalInspectorApp,
         time: f64,
         texts: Vec<(String, Rect)>,
+        looks: Vec<(String, FontId, Color32)>,
     }
 
     impl WindowTest {
@@ -7088,6 +7100,7 @@ mod ui_tests {
                 app,
                 time: 0.0,
                 texts: Vec::new(),
+                looks: Vec::new(),
             };
             test.wait(|app| app.profile.is_some());
             test.app.inner.select_profile(profile.into());
@@ -7111,6 +7124,23 @@ mod ui_tests {
                 app.show_upstream(&ctx, ui);
             });
             output.textures_delta.clear();
+            self.looks = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        let section = text.galley.job.sections.first()?;
+                        let color = text
+                            .override_text_color
+                            .or(Some(section.format.color))
+                            .filter(|color| *color != Color32::PLACEHOLDER)
+                            .unwrap_or(text.fallback_color);
+                        let font = section.format.font_id.clone();
+                        Some((text.galley.text().to_owned(), font, color))
+                    }
+                    _ => None,
+                })
+                .collect();
             self.texts = output
                 .shapes
                 .iter()
@@ -7235,6 +7265,39 @@ mod ui_tests {
         assert_eq!(test.app.inner.selected_profile, "Starfield");
         assert!(test.app.inner.profile.is_some());
         assert_eq!(test.app.inner.edits.len(), 1);
+    }
+
+    /// Regression: a selected setting was bold and bright, like one that the user has changed.
+    #[test]
+    fn only_changed_settings_look_changed() {
+        const VERTICAL_SYNC: u32 = 0x00A8_79CF;
+        let mut test = WindowTest::open("Starfield");
+        test.app.inner.search = "vertical sync".into();
+        // Name, value and number of the only row with this name.
+        let look = |test: &mut WindowTest, selected: bool| {
+            test.app.inner.selected_setting_id = selected.then_some(VERTICAL_SYNC);
+            test.frame(Vec::new());
+            test.frame(Vec::new());
+            let name = test
+                .looks
+                .iter()
+                .position(|(text, ..)| text == "Vertical Sync");
+            let row = &test.looks[name.expect("row")..][..3];
+            row.iter()
+                .map(|(_, font, color)| (font.family.to_string(), *color))
+                .collect::<Vec<_>>()
+        };
+        let plain = look(&mut test, false);
+        assert_eq!(look(&mut test, true), plain);
+        test.app
+            .inner
+            .stage_value(VERTICAL_SYNC, SettingValue::Dword(0x0841_6747));
+        let changed = look(&mut test, false);
+        assert_eq!(look(&mut test, true), changed);
+        for (plain, changed) in plain.iter().zip(&changed) {
+            assert_ne!(plain.0, changed.0);
+            assert_ne!(plain.1, changed.1);
+        }
     }
 
     /// Regression: the list stayed open.

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Importing a file of another kind:** an XML file that is not a profile export, but contains something similar, could empty a profile. Such files are refused now.
+- **Moving an application to another profile by import:** depending on the order of the profiles in the file, the application ended up in neither of them.
+- **"Replace" import:** entries of an application that need another file in the same folder than those in the import stayed in the profile.
+- **Importing several files at once:** if they had the same application with different required files, only the last entry was imported.
+
 ## 0.1.4 - 2026-12-28
 
 ### Changed

@@ -51,13 +51,14 @@ struct Document {
     description_collapsed: bool,
 }
 
-/// The driver treats profile names case-insensitively.
-pub fn profile_key(name: &str) -> String {
-    name.trim().to_lowercase()
-}
-
 pub fn is_global_profile(name: &str) -> bool {
     name.eq_ignore_ascii_case(GLOBAL_PROFILE_NAME)
+}
+
+/// The driver has profiles whose names differ only in upper and lower case. Only the global one
+/// is known by two spellings.
+pub fn is_same_profile(a: &str, b: &str) -> bool {
+    a == b || (is_global_profile(a) && is_global_profile(b))
 }
 
 #[derive(Debug, Default)]
@@ -67,7 +68,7 @@ pub struct ProfilePrefs {
     /// stays here while its profile is missing, for example until a reinstalled
     /// driver has its profiles back.
     favorites: Vec<String>,
-    keys: HashSet<String>,
+    names: HashSet<String>,
     filter: ProfileFilter,
     description_collapsed: bool,
 }
@@ -87,7 +88,7 @@ impl ProfilePrefs {
             ..Self::default()
         };
         for name in document.favorite_profiles.items {
-            if !name.trim().is_empty() && prefs.keys.insert(profile_key(&name)) {
+            if !name.trim().is_empty() && prefs.names.insert(name.clone()) {
                 prefs.favorites.push(name);
             }
         }
@@ -110,7 +111,7 @@ impl ProfilePrefs {
     }
 
     pub fn is_favorite(&self, name: &str) -> bool {
-        self.keys.contains(&profile_key(name))
+        self.names.contains(name)
     }
 
     pub fn filter(&self) -> ProfileFilter {
@@ -140,7 +141,7 @@ impl ProfilePrefs {
             return;
         }
         if !self.remove_favorite(name) {
-            self.keys.insert(profile_key(name));
+            self.names.insert(name.to_owned());
             self.favorites.push(name.to_owned());
             self.save();
         }
@@ -148,12 +149,10 @@ impl ProfilePrefs {
 
     /// Returns whether the profile was a favorite.
     pub fn remove_favorite(&mut self, name: &str) -> bool {
-        let removed = profile_key(name);
-        if !self.keys.remove(&removed) {
+        if !self.names.remove(name) {
             return false;
         }
-        self.favorites
-            .retain(|favorite| profile_key(favorite) != removed);
+        self.favorites.retain(|favorite| favorite != name);
         self.save();
         true
     }
@@ -278,15 +277,25 @@ mod tests {
         assert_eq!(loaded.favorites, ["Doom", odd]);
         assert_eq!(loaded.filter(), ProfileFilter::Favorites);
 
-        loaded.toggle_favorite("DOOM");
-        assert!(
-            !loaded.is_favorite("Doom"),
-            "names compare case-insensitively"
-        );
+        loaded.toggle_favorite("Doom");
+        assert!(!loaded.is_favorite("Doom"));
         assert_eq!(
             ProfilePrefs::load_from(prefs.path().to_owned()).favorites,
             [odd]
         );
+        cleanup(&prefs);
+    }
+
+    /// Regression: a star at one of them counted for both.
+    #[test]
+    fn names_that_differ_in_case_are_separate_favorites() {
+        let mut prefs = temp_prefs("case");
+        prefs.toggle_favorite("Kenshi");
+        assert!(!prefs.is_favorite("kenshi"));
+        prefs.toggle_favorite("kenshi");
+        prefs.toggle_favorite("Kenshi");
+        let loaded = ProfilePrefs::load_from(prefs.path().to_owned());
+        assert_eq!(loaded.favorites, ["kenshi"]);
         cleanup(&prefs);
     }
 
@@ -381,7 +390,7 @@ mod tests {
         let (request, _) = games.poll().expect("new games");
         games.on_matched(
             request,
-            Ok(vec![vec![Some("ALPHA".into())], vec![Some("Gamma".into())]]),
+            Ok(vec![vec![Some("Alpha".into())], vec![Some("Gamma".into())]]),
         );
 
         prefs.set_filter(ProfileFilter::Installed);

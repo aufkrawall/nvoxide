@@ -13,7 +13,7 @@ use std::{cmp::Reverse, fmt};
 
 use crate::{
     model::Application,
-    nip::NipProfile,
+    nip::{NipFindFile, NipProfile},
     nvapi::{NvApiError, Result},
 };
 
@@ -105,6 +105,13 @@ fn same(a: &str, b: &str) -> bool {
     a == b || normalized(a) == normalized(b)
 }
 
+fn same_file(a: &Option<String>, b: &Option<String>) -> bool {
+    same(
+        a.as_deref().unwrap_or_default(),
+        b.as_deref().unwrap_or_default(),
+    )
+}
+
 pub fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
@@ -168,32 +175,38 @@ pub fn add<D: Database>(database: &mut D, profile: D::Profile, program: &Program
     }
 }
 
-/// Adds the programs of a `.nip` file; with `replace`, others are removed from the profile.
-/// Entries of the profile whose name is in the file stay as they are.
+/// Removes the programs from a profile that a `.nip` file does not list for it. Do this for all
+/// profiles of an import before adding programs to any of them: a program that moves from one
+/// profile to another must be free by then.
+pub fn remove_unlisted<D: Database>(
+    database: &mut D,
+    profile: D::Profile,
+    file: &NipProfile,
+) -> Result<()> {
+    let listed = programs_of(file);
+    for entry in database.programs(profile)? {
+        let keep = if entry.name.is_empty() {
+            // The driver itself has such entries, but could not create them again.
+            file.executables.items.iter().any(String::is_empty)
+        } else {
+            listed.iter().any(|(program, only_new_names)| {
+                program.is(&entry) || (*only_new_names && same(&program.name, &entry.name))
+            })
+        };
+        if !keep {
+            database.delete(profile, &Program::of(&entry))?;
+        }
+    }
+    Ok(())
+}
+
+/// Adds the programs of a `.nip` file.
 pub fn import<D: Database>(
     database: &mut D,
     profile: D::Profile,
     file: &NipProfile,
-    replace: bool,
 ) -> Result<Vec<Conflict>> {
-    let mut existing = database.programs(profile)?;
-    if replace {
-        let mut removed = Vec::new();
-        existing.retain(|entry| {
-            let keep = file
-                .executables
-                .items
-                .iter()
-                .any(|name| same(name, &entry.name));
-            if !keep {
-                removed.push(Program::of(entry));
-            }
-            keep
-        });
-        for program in removed {
-            database.delete(profile, &program)?;
-        }
-    }
+    let existing = database.programs(profile)?;
     let mut conflicts = Vec::new();
     for (program, only_new_names) in programs_of(file) {
         let exists = existing
@@ -209,6 +222,40 @@ pub fn import<D: Database>(
         }
     }
     Ok(conflicts)
+}
+
+/// Adds the programs of `source` to `target`, with the same result as importing one file after
+/// the other.
+pub fn merge(target: &mut NipProfile, source: &NipProfile) {
+    let mut programs: Vec<Program> = Vec::new();
+    for (program, only_new_names) in programs_of(target).into_iter().chain(programs_of(source)) {
+        let exists = programs.iter().any(|other| {
+            same(&program.name, &other.name)
+                && (only_new_names || same_file(&program.find_file, &other.find_file))
+        });
+        if !exists {
+            programs.push(program);
+        }
+    }
+    let names = target.executables.items.iter();
+    let nameless = names
+        .chain(&source.executables.items)
+        .any(String::is_empty)
+        .then(String::new);
+    target.executables.items = programs
+        .iter()
+        .map(|program| program.name.clone())
+        .chain(nameless)
+        .collect();
+    target.executable_find_files.items = programs
+        .into_iter()
+        .filter_map(|program| {
+            Some(NipFindFile {
+                executable: program.name,
+                find_file: program.find_file?,
+            })
+        })
+        .collect();
 }
 
 /// The programs of a file in the order that the driver needs. A name is listed once for each
@@ -252,7 +299,7 @@ mod tests {
     use super::*;
     use crate::{
         driver::{Backend, open_backend},
-        nip::{NipFindFile, NipImportMode, NipProfiles},
+        nip::{NipImportMode, NipProfiles},
     };
 
     fn file(name: &str, programs: &[(&str, &str)]) -> NipProfile {
@@ -405,6 +452,74 @@ mod tests {
         );
         assert_eq!(conflicts, Vec::<String>::new());
         assert_eq!(entries(&mut *backend, "New"), before);
+    }
+
+    /// Regression: if the new owner came first in the file, the program was refused there and
+    /// then removed from the old one.
+    #[test]
+    fn a_program_can_move_to_another_profile_in_any_order() {
+        for receiver_first in [true, false] {
+            let mut backend = open_backend(true).expect("mock");
+            let before = vec![file("Old", &[("game.exe", ""), ("tool.exe", "")])];
+            import(&mut *backend, before, NipImportMode::Replace);
+            let mut files = vec![
+                file("New", &[("game.exe", "")]),
+                file("Old", &[("tool.exe", "")]),
+            ];
+            if !receiver_first {
+                files.reverse();
+            }
+            let conflicts = import(&mut *backend, files, NipImportMode::Replace);
+            assert_eq!(conflicts, Vec::<String>::new());
+            let entry = |name: &str| [(name.to_owned(), String::new())];
+            assert_eq!(entries(&mut *backend, "New"), entry("game.exe"));
+            assert_eq!(entries(&mut *backend, "Old"), entry("tool.exe"));
+        }
+    }
+
+    /// Regression: entries with a name from the file stayed, whatever their file was.
+    #[test]
+    fn replacing_removes_entries_with_other_files() {
+        let mut backend = open_backend(true).expect("mock");
+        let old = [("game.exe", ""), ("game.exe", "a.dll")];
+        let new = [("Game.exe", "b.dll")];
+        for (programs, mode, count) in [
+            (&old[..], NipImportMode::Replace, 2),
+            (&new[..], NipImportMode::Merge, 3),
+            (&new[..], NipImportMode::Replace, 1),
+        ] {
+            import(&mut *backend, vec![file("New", programs)], mode);
+            assert_eq!(entries(&mut *backend, "New").len(), count, "{mode:?}");
+        }
+        assert_eq!(entries(&mut *backend, "New")[0].1, "b.dll");
+    }
+
+    /// Regression: the last file won, so the other conditions were lost.
+    #[test]
+    fn merged_files_keep_all_entries_of_a_program() {
+        let mut merged = file("New", &[("game.exe", "a.dll"), ("old.exe", "")]);
+        for programs in [
+            [("Game.exe", "b.dll"), ("", "")],
+            // Listed twice, so one entry has no file.
+            [("game.exe", "b.dll"), ("game.exe", "")],
+            // Like an older version writes it, which adds only new names.
+            [("game.exe", ""), ("old.exe", "")],
+        ] {
+            merge(&mut merged, &file("New", &programs));
+        }
+        assert_eq!(merged.executables.items.len(), 5, "{merged:?}");
+        let mut backend = open_backend(true).expect("mock");
+        import(&mut *backend, vec![merged], NipImportMode::Replace);
+        let wanted = [
+            ("game.exe", ""),
+            ("game.exe", "a.dll"),
+            ("game.exe", "b.dll"),
+            ("old.exe", ""),
+        ];
+        assert_eq!(
+            entries(&mut *backend, "New"),
+            wanted.map(|(name, find)| (name.to_owned(), find.to_owned()))
+        );
     }
 
     #[test]

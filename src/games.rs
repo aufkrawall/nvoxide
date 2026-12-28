@@ -18,10 +18,7 @@ use std::{
 
 use eframe::egui;
 
-use crate::{
-    driver::{ExecutableProfiles, GameRequest},
-    profile_prefs::profile_key,
-};
+use crate::driver::{ExecutableProfiles, GameRequest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Launcher {
@@ -108,7 +105,7 @@ pub struct GameLibrary {
     found: Option<Receiver<InstalledGame>>,
     /// Games with their profiles, once the driver has answered.
     games: Vec<(InstalledGame, Option<Vec<String>>)>,
-    /// Launcher names by `profile_key`.
+    /// Launcher names by profile.
     labels: HashMap<String, String>,
     error: Option<String>,
 }
@@ -204,7 +201,7 @@ impl GameLibrary {
         let mut launchers: HashMap<String, Vec<&'static str>> = HashMap::new();
         for (game, profiles) in &self.games {
             for profile in profiles.iter().flatten() {
-                let labels = launchers.entry(profile_key(profile)).or_default();
+                let labels = launchers.entry(profile.clone()).or_default();
                 if !labels.contains(&game.launcher.label()) {
                     labels.push(game.launcher.label());
                 }
@@ -218,7 +215,7 @@ impl GameLibrary {
 
     /// Launchers of the installed games that use this profile.
     pub fn launchers_of(&self, profile: &str) -> Option<&str> {
-        self.labels.get(&profile_key(profile)).map(String::as_str)
+        self.labels.get(profile).map(String::as_str)
     }
 
     pub fn is_searching(&self) -> bool {
@@ -1184,9 +1181,10 @@ mod tests {
 
         library.on_matched(first, Ok(vec![vec![Some("Doom".into())]]));
         assert!(library.is_searching(), "two games are still open");
-        library.on_matched(second, Ok(vec![vec![Some("DOOM".into())], vec![None]]));
+        library.on_matched(second, Ok(vec![vec![Some("Doom".into())], vec![None]]));
         assert!(!library.is_searching());
-        assert_eq!(library.launchers_of("doom"), Some("Steam, GOG"));
+        assert_eq!(library.launchers_of("Doom"), Some("Steam, GOG"));
+        assert_eq!(library.launchers_of("doom"), None, "another profile");
         assert_eq!(library.without_profile(), ["Nameless"]);
 
         // The profile lost its application: a new lookup replaces the answer.

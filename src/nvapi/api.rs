@@ -190,7 +190,7 @@ impl NvApi {
             None => session.create_profile(as_name(&name)?)?,
         };
         let replace = mode == NipImportMode::Replace;
-        let conflicts = programs::import(session, handle, profile, replace)?;
+        let conflicts = programs::import(session, handle, profile)?;
         let without_effect = existing.is_none()
             && !conflicts.is_empty()
             && applications(session, handle)?.is_empty();
@@ -414,6 +414,14 @@ impl Backend for NvApi {
         let mut report = ImportReport::default();
         profiles.validate().map_err(NvApiError::InvalidValue)?;
         self.change(|api, session| {
+            if mode == NipImportMode::Replace {
+                for profile in &profiles.profiles {
+                    let name = wide(&profile.profile_name)?;
+                    if let Some(handle) = session.find_profile(as_name(&name)?)? {
+                        programs::remove_unlisted(session, handle, profile)?;
+                    }
+                }
+            }
             for profile in &profiles.profiles {
                 api.import_profile(session, profile, mode, &mut report)?;
             }

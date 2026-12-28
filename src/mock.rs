@@ -31,10 +31,13 @@ struct MockProfile {
 
 #[derive(Default)]
 pub struct MockNvApi {
-    profiles: BTreeMap<String, usize>, // lowercase name -> profile index
+    profiles: BTreeMap<String, usize>, // name -> profile index
     store: Vec<MockProfile>,
     persisted_text: Option<String>,
     edits_counter: u64,
+    /// The driver can be opened, but does not tell its version.
+    #[cfg(test)]
+    pub without_version: bool,
 }
 
 fn app(executable: &str) -> Application {
@@ -120,12 +123,17 @@ const MOCK_GAMES: [&str; 12] = [
 ];
 
 impl MockNvApi {
+    /// Names that differ only in case are different profiles, except for the placeholder of
+    /// the global one.
     fn profile_index_by_name(&self, name: &str) -> Option<usize> {
-        self.profiles.get(&name.to_lowercase()).copied()
+        self.profiles.get(name).copied().or_else(|| {
+            self.current_global_profile_index()
+                .filter(|_| name.eq_ignore_ascii_case(GLOBAL_NAME))
+        })
     }
 
     fn ensure_profile(&mut self, name: &str) -> usize {
-        if let Some(index) = self.profile_index_by_name(name) {
+        if let Some(index) = self.profiles.get(name).copied() {
             return index;
         }
         self.store.push(MockProfile {
@@ -135,7 +143,7 @@ impl MockNvApi {
             settings: BTreeMap::new(),
         });
         let index = self.store.len() - 1;
-        self.profiles.insert(name.to_lowercase(), index);
+        self.profiles.insert(name.to_owned(), index);
         index
     }
 
@@ -186,6 +194,7 @@ impl MockNvApi {
         if let Some(global) = self.store.first_mut() {
             global.predefined = true;
             global.applications.push(app("global_drs.exe"));
+            global.applications[0].predefined = true;
             for (index, &(id, ty)) in MOCK_IDS.iter().enumerate() {
                 let user_defined = index % 3 == 0;
                 global
@@ -202,6 +211,7 @@ impl MockNvApi {
                 "{}.exe",
                 game.to_lowercase().split(' ').collect::<Vec<_>>().join("")
             )));
+            profile.applications[0].predefined = true;
             if game_index % 2 == 0 {
                 profile.applications[0].file_in_folder =
                     format!("\\{}\\bin\\", game.split(' ').next().unwrap_or("Game"));
@@ -234,6 +244,10 @@ impl MockNvApi {
 
 impl crate::driver::Backend for MockNvApi {
     fn driver_version(&mut self) -> Result<(u32, String)> {
+        #[cfg(test)]
+        if self.without_version {
+            return Err(NvApiError::Library("no version".into()));
+        }
         Ok((
             56_614, /* 566.14 driver version integer */
             "mock_branch".to_owned(),
@@ -310,7 +324,9 @@ impl crate::driver::Backend for MockNvApi {
     }
 
     fn apply_edits(&mut self, profile_name: &str, edits: &ProfileEdits) -> Result<()> {
-        let index = self.ensure_profile(profile_name);
+        let index = self
+            .profile_index_by_name(profile_name)
+            .unwrap_or_else(|| self.ensure_profile(profile_name));
         for (id, edit) in &edits.settings {
             match edit {
                 SettingEdit::Set {
@@ -346,11 +362,16 @@ impl crate::driver::Backend for MockNvApi {
     fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode) -> Result<ImportReport> {
         let mut report = ImportReport::default();
         profiles.validate().map_err(NvApiError::InvalidValue)?;
+        let replace = mode == NipImportMode::Replace;
+        for profile in profiles.profiles.iter().filter(|_| replace) {
+            if let Some(index) = self.profiles.get(&profile.profile_name).copied() {
+                programs::remove_unlisted(self, index, profile)?;
+            }
+        }
         for profile in &profiles.profiles {
-            let exists = self.profile_index_by_name(&profile.profile_name).is_some();
+            let exists = self.profiles.contains_key(&profile.profile_name);
             let index = self.ensure_profile(&profile.profile_name);
-            let replace = mode == NipImportMode::Replace;
-            let conflicts = programs::import(self, index, profile, replace)?;
+            let conflicts = programs::import(self, index, profile)?;
             let without_effect =
                 !exists && !conflicts.is_empty() && self.store[index].applications.is_empty();
             report.add_conflicts(&profile.profile_name, &conflicts, without_effect);
@@ -425,6 +446,12 @@ impl crate::driver::Backend for MockNvApi {
     }
 
     fn create_profile(&mut self, name: &str) -> Result<()> {
+        if self.profiles.contains_key(name) {
+            return Err(NvApiError::Status {
+                operation: "DRS_CreateProfile",
+                status: -164,
+            });
+        }
         self.ensure_profile(name);
         self.regenerate_persisted_text();
         Ok(())
@@ -444,7 +471,6 @@ impl crate::driver::Backend for MockNvApi {
                 status: -163,
             });
         }
-        self.profiles.remove(&name.to_lowercase());
         self.store.remove(index);
         self.reindex();
         self.regenerate_persisted_text();
@@ -457,7 +483,9 @@ impl crate::driver::Backend for MockNvApi {
         executable: &str,
         find_file: Option<&str>,
     ) -> Result<()> {
-        let index = self.ensure_profile(profile_name);
+        let index = self
+            .profile_index_by_name(profile_name)
+            .unwrap_or_else(|| self.ensure_profile(profile_name));
         programs::add(self, index, &Program::new(executable, find_file))?;
         self.regenerate_persisted_text();
         Ok(())
@@ -547,10 +575,7 @@ impl crate::driver::Backend for MockNvApi {
                 if matches!(state.location, SettingLocation::CurrentProfile)
                     && !state.current_is_predefined
                 {
-                    let modified = !output
-                        .modified_profiles
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(&profile.name));
+                    let modified = !output.modified_profiles.contains(&profile.name);
                     if modified {
                         output.modified_profiles.push(profile.name.clone());
                     }
@@ -726,7 +751,7 @@ impl MockNvApi {
     fn reindex(&mut self) {
         self.profiles.clear();
         for (index, profile) in self.store.iter().enumerate() {
-            self.profiles.insert(profile.name.to_lowercase(), index);
+            self.profiles.insert(profile.name.clone(), index);
         }
     }
 
@@ -756,7 +781,9 @@ impl MockNvApi {
     /// The seeded predefined profile carrying the reserved global name models
     /// the driver's current global profile.
     fn current_global_profile_index(&self) -> Option<usize> {
-        self.profile_index_by_name(GLOBAL_NAME)
+        self.profiles
+            .get(GLOBAL_NAME)
+            .copied()
             .filter(|&index| self.store[index].predefined)
     }
 

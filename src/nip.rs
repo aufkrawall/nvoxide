@@ -1,11 +1,11 @@
 use std::{collections::HashMap, fs, io::Write, path::Path};
 
-use quick_xml::{de::from_str, se::to_string};
+use quick_xml::{Reader, de::from_str, events::Event, se::to_string};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     model::{ProfileData, SettingType, SettingValue},
-    programs::Conflict,
+    programs::{self, Conflict},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -123,12 +123,12 @@ impl NipProfiles {
     pub fn read(path: &Path) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = normalize_xml_to_utf8(&raw)?;
-        let profiles: Self = from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        // The parser accepts any other XML file as one without profiles.
-        if profiles.profiles.is_empty() && !text.contains("<ArrayOfProfile") {
-            return Err(format!("{}: contains no profiles", path.display()));
+        // The parser ignores the name of the root element. Another kind of file could contain
+        // something that looks like a profile without settings, which would erase a real one.
+        if !has_profile_root(&text) {
+            return Err(format!("{}: is not a file with profiles", path.display()));
         }
-        Ok(profiles)
+        from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Finds what would end an import in the middle. Call it before the first change.
@@ -270,39 +270,7 @@ pub fn nip_setting_value(setting: &NipSetting) -> Result<SettingValue, String> {
 }
 
 fn merge_profile(target: &mut NipProfile, source: NipProfile) {
-    let mut exe_index = target
-        .executables
-        .items
-        .iter()
-        .enumerate()
-        .map(|(index, name)| (name.to_lowercase(), index))
-        .collect::<HashMap<_, _>>();
-    for executable in source.executables.items {
-        let key = executable.to_lowercase();
-        if let Some(index) = exe_index.get(&key).copied() {
-            target.executables.items[index] = executable;
-        } else {
-            exe_index.insert(key, target.executables.items.len());
-            target.executables.items.push(executable);
-        }
-    }
-
-    let mut find_index = target
-        .executable_find_files
-        .items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| (item.executable.to_lowercase(), index))
-        .collect::<HashMap<_, _>>();
-    for item in source.executable_find_files.items {
-        let key = item.executable.to_lowercase();
-        if let Some(index) = find_index.get(&key).copied() {
-            target.executable_find_files.items[index] = item;
-        } else {
-            find_index.insert(key, target.executable_find_files.items.len());
-            target.executable_find_files.items.push(item);
-        }
-    }
+    programs::merge(target, &source);
 
     let mut setting_index = target
         .settings
@@ -317,6 +285,19 @@ fn merge_profile(target: &mut NipProfile, source: NipProfile) {
         } else {
             setting_index.insert(setting.setting_id, target.settings.items.len());
             target.settings.items.push(setting);
+        }
+    }
+}
+
+fn has_profile_root(text: &str) -> bool {
+    let mut reader = Reader::from_str(text);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(root) | Event::Empty(root)) => {
+                return root.local_name().as_ref() == "ArrayOfProfile";
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            Ok(_) => {}
         }
     }
 }
@@ -520,6 +501,15 @@ mod tests {
                 "catalog",
                 "<CustomSettingNames><Settings/></CustomSettingNames>",
             ),
+            // Regression: a "replace" import of these emptied the profile.
+            (
+                "other",
+                "<Backup><Profile><ProfileName>Game</ProfileName></Profile></Backup>",
+            ),
+            (
+                "comment",
+                "<Backup><!-- <ArrayOfProfile> --><Profile><ProfileName>Game</ProfileName></Profile></Backup>",
+            ),
             (
                 "entity",
                 "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///C:/Windows/win.ini\">]><ArrayOfProfile><Profile><ProfileName>&x;</ProfileName></Profile></ArrayOfProfile>",
@@ -529,6 +519,8 @@ mod tests {
             assert!(read.is_err(), "{name}: {read:?}");
         }
         assert!(read_bytes("nothing", b"<ArrayOfProfile/>").is_ok());
+        let with_schema = b"<!-- x --><ArrayOfProfile xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"></ArrayOfProfile>";
+        assert!(read_bytes("schema", with_schema).is_ok());
     }
 
     #[test]

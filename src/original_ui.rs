@@ -2132,24 +2132,8 @@ impl OriginalInspectorApp {
                 .align(Align2::LEFT_CENTER);
             ui.place(search_rect, edit)
         };
-        let search_has_text = !self.inner.search.is_empty();
-        if search_has_text {
-            let clear_rect = Rect::from_center_size(
-                Pos2::new(search_rect.right() - 18.0, search_rect.center().y),
-                Vec2::splat(20.0),
-            );
-            let clear_resp = ui
-                .interact(clear_rect, Id::unique("clear-search"), Sense::click())
-                .on_hover_text("Clear search (Esc)");
-            if hovers(ui, clear_rect) {
-                painter.circle_filled(clear_rect.center(), 9.0, theme.input_bg_hover);
-                icons::close_x(painter, shrink_rect(clear_rect, 6.0), theme.text_strong);
-            } else {
-                icons::close_x(painter, shrink_rect(clear_rect, 6.0), theme.text_dim);
-            }
-            if clear_resp.clicked() {
-                self.inner.search.clear();
-            }
+        if !self.inner.search.is_empty() && clear_button(ui, search_rect, &theme) {
+            self.inner.search.clear();
         }
         if show_count {
             ui.painter().text(
@@ -4285,6 +4269,28 @@ fn hovers(ui: &Ui, rect: Rect) -> bool {
         origin.is_some_and(|origin| input.pointer.any_down() && !rect.contains(origin))
     });
     ui.rect_contains_pointer(rect) && !pressed_elsewhere && ui.ctx().dragged_id().is_none()
+}
+
+/// The x at the end of a search field that has text; returns whether it was clicked.
+fn clear_button(ui: &mut Ui, field: Rect, theme: &NpiTheme) -> bool {
+    let rect = Rect::from_center_size(
+        Pos2::new(field.right() - 18.0, field.center().y),
+        Vec2::splat(20.0),
+    );
+    let resp = ui
+        .interact(rect, Id::unique("clear-search"), Sense::click())
+        .on_hover_text("Clear search (Esc)");
+    let painter = &ui.painter_at(field);
+    let color = if hovers(ui, rect) {
+        // The field below asks for the text cursor.
+        ui.set_cursor_icon(egui::CursorIcon::Default);
+        painter.circle_filled(rect.center(), 9.0, theme.input_bg_hover);
+        theme.text_strong
+    } else {
+        theme.text_dim
+    };
+    icons::close_x(painter, shrink_rect(rect, 6.0), color);
+    resp.clicked()
 }
 
 fn shrink_rect(rect: Rect, amount: f32) -> Rect {
@@ -6697,6 +6703,35 @@ mod ui_tests {
             (delta - 36.0).abs() < 1.0,
             "frame padding must inset the text; got {offsets:?} (delta {delta})"
         );
+    }
+
+    /// Regression: the text cursor of the search field stayed over its x.
+    #[test]
+    fn the_x_of_the_search_field_has_the_normal_pointer() {
+        let ctx = egui::Context::default();
+        let theme = NpiTheme::by_name("DarkTheme.xaml");
+        let field = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(300.0, 38.0));
+        let cursor_at = |x: f32| {
+            let mut icon = egui::CursorIcon::None;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0))),
+                    events: vec![egui::Event::PointerMoved(Pos2::new(x, field.center().y))],
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let mut text = "vsync".to_owned();
+                    ui.place(field, egui::TextEdit::singleline(&mut text));
+                    clear_button(ui, field, &theme);
+                });
+                output.textures_delta.clear();
+                icon = output.platform_output.cursor_icon;
+            }
+            icon
+        };
+        assert_eq!(cursor_at(field.left() + 60.0), egui::CursorIcon::Text);
+        assert_eq!(cursor_at(field.right() - 18.0), egui::CursorIcon::Default);
+        assert_eq!(cursor_at(field.right() - 60.0), egui::CursorIcon::Text);
     }
 
     #[test]

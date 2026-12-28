@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 - 2026-12-28
+
+### Fixed
+
+- **Search field:** the mouse pointer is an arrow over the x that clears the search, not the text cursor.
+
 ## 0.1.2 - 2026-12-28
 
 ### Fixed

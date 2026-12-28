@@ -714,16 +714,16 @@ impl InspectorApp {
 
     /// Starts a GitHub update check on the About dialog's channel unless one
     /// is already running. The result is polled in `poll_update_check`.
-    pub(crate) fn start_update_check(&mut self) {
+    pub(crate) fn start_update_check(&mut self, ctx: &egui::Context) {
         if self.update_check.is_some() {
             return;
         }
         let channel = self.settings.update_channel_value();
-        self.update_check = Some(crate::updates::check_async(channel));
+        self.update_check = Some(crate::updates::check_async(channel, ctx));
     }
 
     /// Collects a finished update check, if any. Call each frame.
-    pub(crate) fn poll_update_check(&mut self) {
+    pub(crate) fn poll_update_check(&mut self, ctx: &egui::Context) {
         if let Some(receiver) = &self.update_check
             && let Ok(status) = receiver.try_recv()
         {
@@ -737,7 +737,7 @@ impl InspectorApp {
         {
             self.update_auto_checked = true;
             if !self.mock && !self.settings.disable_update_check {
-                self.start_update_check();
+                self.start_update_check(ctx);
             }
         }
     }

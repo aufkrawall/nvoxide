@@ -589,7 +589,7 @@ impl eframe::App for OriginalInspectorApp {
         crate::startup_trace::mark("first frame begins");
         self.inner.poll_driver(&ctx);
         self.inner.expire_outgoing(&ctx);
-        self.inner.poll_update_check();
+        self.inner.poll_update_check(&ctx);
         self.inner.handle_shortcuts(&ctx);
         self.inner.handle_window_edge_resize(&ctx);
         self.inner.capture_viewport_state(&ctx);
@@ -4020,7 +4020,7 @@ fn about_updates_section(app: &mut InspectorApp, ui: &mut Ui, theme: &NpiTheme) 
                 app.dirty_settings = true;
                 // A different channel invalidates the last result.
                 app.update_status = None;
-                app.start_update_check();
+                app.start_update_check(ui.ctx());
             }
         }
     });
@@ -4040,7 +4040,7 @@ fn about_updates_section(app: &mut InspectorApp, ui: &mut Ui, theme: &NpiTheme) 
             egui::Button::new(if checking { "Checking…" } else { "Check now" }),
         );
         if button.clicked() {
-            app.start_update_check();
+            app.start_update_check(ui.ctx());
         }
         match &app.update_status {
             Some(status) if status.is_available() => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Update check:** its result shows immediately, not only after the next mouse movement or key press.
+
 ## 0.1.1 - 2026-12-28
 
 ### Changed

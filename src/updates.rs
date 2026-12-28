@@ -26,6 +26,8 @@ use std::{
     thread,
 };
 
+use eframe::egui;
+
 use crate::settings::UpdateChannel;
 
 /// Releases of this port. Upstream's API is deliberately not queried: its
@@ -107,13 +109,23 @@ pub fn releases_page() -> &'static str {
 
 /// Starts an update check on a worker thread; the result arrives on the
 /// returned channel. Never blocks the caller.
-pub fn check_async(channel: UpdateChannel) -> Receiver<UpdateStatus> {
+pub fn check_async(channel: UpdateChannel, ctx: &egui::Context) -> Receiver<UpdateStatus> {
+    run_async(ctx, move || check_blocking(channel))
+}
+
+/// Wakes the window for the result, which would otherwise show only after the
+/// next input.
+fn run_async(
+    ctx: &egui::Context,
+    check: impl FnOnce() -> UpdateStatus + Send + 'static,
+) -> Receiver<UpdateStatus> {
     let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
     let spawned = thread::Builder::new()
         .name("npi-update-check".into())
         .spawn(move || {
-            let status = check_blocking(channel);
-            let _ = tx.send(status);
+            let _ = tx.send(check());
+            ctx.request_repaint();
         });
     match spawned {
         Ok(_) => rx,
@@ -429,6 +441,19 @@ mod tests {
         format!(
             r#"[{{"tag_name":"{tag}","prerelease":false,"draft":false,"html_url":"https://example/r1","assets":[]}}]"#
         )
+    }
+
+    /// Regression: the result showed only after the next input.
+    #[test]
+    fn the_result_wakes_the_window() {
+        let ctx = egui::Context::default();
+        let (woken_tx, woken) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| woken_tx.send(()).unwrap_or_default());
+        let result = run_async(&ctx, || UpdateStatus::Unavailable("done".into()));
+        let timeout = std::time::Duration::from_secs(10);
+        woken.recv_timeout(timeout).expect("repaint");
+        // It must be there already when the window looks for it.
+        assert_eq!(result.try_recv().expect("result").message(), "done");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! covers all of them. For this, it looks only at the part before the `*`. It accepts them
 //! in the opposite order, so special entries must be created before general ones.
 
-use std::{cmp::Reverse, fmt};
+use std::{cmp::Reverse, collections::HashMap, fmt};
 
 use crate::{
     model::Application,
@@ -119,6 +119,15 @@ pub fn file_name(path: &str) -> &str {
 /// Adds a program to a profile. More general entries that cover it, also those of other
 /// profiles, are taken out for a moment and put back. The original does this for paths.
 pub fn add<D: Database>(database: &mut D, profile: D::Profile, program: &Program) -> Result<()> {
+    add_in_transaction(database, profile, program, false)
+}
+
+fn add_in_transaction<D: Database>(
+    database: &mut D,
+    profile: D::Profile,
+    program: &Program,
+    rollback_on_predefined_loss: bool,
+) -> Result<()> {
     if database.create(profile, program)? {
         return Ok(());
     }
@@ -127,6 +136,7 @@ pub fn add<D: Database>(database: &mut D, profile: D::Profile, program: &Program
         return Ok(());
     }
     let mut taken: Vec<(D::Profile, Program)> = Vec::new();
+    let mut took_predefined = false;
     let mut last_owner = None;
     let added = loop {
         let owner = match database.owner(&program.name)? {
@@ -138,6 +148,11 @@ pub fn add<D: Database>(database: &mut D, profile: D::Profile, program: &Program
         };
         last_owner = Some(name);
         let entries = database.programs(owner)?;
+        // Taking a covering entry cannot free an exact duplicate. In particular,
+        // restoring a deleted predefined entry as a user entry would change its owner.
+        if entries.iter().any(|entry| program.is(entry)) {
+            break false;
+        }
         let covering = entries.iter().find_map(|entry| {
             let other = Program::of(entry);
             // Never take a program away from another profile, nor anything that `create`
@@ -145,17 +160,24 @@ pub fn add<D: Database>(database: &mut D, profile: D::Profile, program: &Program
             let movable = other.generality() > program.generality()
                 && entry.launcher.is_empty()
                 && entry.command_line.is_empty();
-            (movable && other.covers(program)).then_some(other)
+            (movable && other.covers(program)).then_some((other, entry.predefined))
         });
-        let Some(covering) = covering else {
+        let Some((covering, predefined)) = covering else {
             break false;
         };
         database.delete(owner, &covering)?;
+        took_predefined |= predefined;
         taken.push((owner, covering));
         if database.create(profile, program)? {
             break true;
         }
     };
+    if !added && took_predefined && rollback_on_predefined_loss {
+        return Err(NvApiError::InvalidValue(format!(
+            "import canceled while adding {}: a predefined program could not be restored exactly",
+            program.name
+        )));
+    }
     taken.sort_by_key(|(_, program)| program.generality());
     for (owner, program) in taken {
         if !database.create(owner, &program)? {
@@ -175,29 +197,172 @@ pub fn add<D: Database>(database: &mut D, profile: D::Profile, program: &Program
     }
 }
 
-/// Removes the programs from a profile that a `.nip` file does not list for it. Do this for all
-/// profiles of an import before adding programs to any of them: a program that moves from one
-/// profile to another must be free by then.
-pub fn remove_unlisted<D: Database>(
+pub enum Replacement {
+    Apply,
+    Preserve(Vec<Conflict>),
+}
+
+struct PendingReplacement<P> {
+    profile: P,
+    requests: Vec<(Program, bool)>,
+    removals: Vec<Program>,
+    conflicts: Vec<Conflict>,
+}
+
+/// Release unlisted entries before the ordinary import, so an application can move in
+/// either file order. For an existing profile with a nonempty application list, first
+/// confirm that at least one of its requested entries will survive the replacement.
+pub fn prepare_replace<D: Database>(
     database: &mut D,
-    profile: D::Profile,
-    file: &NipProfile,
-) -> Result<()> {
-    let listed = programs_of(file);
-    for entry in database.programs(profile)? {
-        let keep = if entry.name.is_empty() {
-            // The driver itself has such entries, but could not create them again.
-            file.executables.items.iter().any(String::is_empty)
-        } else {
-            listed.iter().any(|(program, only_new_names)| {
-                program.is(&entry) || (*only_new_names && same(&program.name, &entry.name))
-            })
+    targets: &[(Option<D::Profile>, &NipProfile)],
+) -> Result<Vec<Replacement>> {
+    let mut pending = Vec::new();
+    for (index, &(handle, file)) in targets.iter().enumerate() {
+        let Some(profile) = handle else {
+            continue;
         };
-        if !keep {
-            database.delete(profile, &Program::of(&entry))?;
+        let requests = programs_of(file);
+        let mut retained = false;
+        let mut removals = Vec::new();
+        for entry in database.programs(profile)? {
+            if requests
+                .iter()
+                .any(|request| matches_entry(request, &entry))
+            {
+                retained = true;
+            } else if !entry.name.is_empty() || !file.executables.items.iter().any(String::is_empty)
+            {
+                removals.push(Program::of(&entry));
+            }
+        }
+        if requests.is_empty() || retained {
+            for program in removals {
+                database.delete(profile, &program)?;
+            }
+        } else if !removals.is_empty() {
+            pending.push((
+                index,
+                PendingReplacement {
+                    profile,
+                    requests,
+                    removals,
+                    conflicts: Vec::new(),
+                },
+            ));
         }
     }
-    Ok(())
+
+    while !pending.is_empty() {
+        let count = pending.len();
+        let mut blocked = Vec::new();
+        for (index, mut replacement) in pending {
+            replacement.conflicts.clear();
+            for (program, _) in &replacement.requests {
+                match add_in_transaction(database, replacement.profile, program, true) {
+                    Ok(()) => break,
+                    Err(NvApiError::ProgramInUse(conflict)) => replacement.conflicts.push(conflict),
+                    Err(error) => return Err(error),
+                }
+            }
+            if replacement.conflicts.len() == replacement.requests.len() {
+                blocked.push((index, replacement));
+            } else {
+                for program in &replacement.removals {
+                    database.delete(replacement.profile, program)?;
+                }
+            }
+        }
+        pending = blocked;
+        if pending.len() < count {
+            continue;
+        }
+        // A standstill may still contain an exact cycle, such as a two-profile swap.
+        // Each participant will get a different entry once all of them release theirs.
+        let cycle = exact_move_cycle(&pending);
+        if cycle.is_empty() {
+            break;
+        }
+        for &(index, _) in &cycle {
+            let replacement = &mut pending[index].1;
+            for program in replacement.removals.drain(..) {
+                database.delete(replacement.profile, &program)?;
+            }
+        }
+        for (index, request) in cycle {
+            let replacement = &pending[index].1;
+            add_in_transaction(
+                database,
+                replacement.profile,
+                &replacement.requests[request].0,
+                true,
+            )?;
+        }
+        pending.retain(|(_, replacement)| !replacement.removals.is_empty());
+    }
+
+    let mut results: Vec<_> = (0..targets.len()).map(|_| Replacement::Apply).collect();
+    for (index, replacement) in pending {
+        if !replacement.conflicts.is_empty() {
+            results[index] = Replacement::Preserve(replacement.conflicts);
+        }
+    }
+    Ok(results)
+}
+
+fn exact_move_cycle<P>(pending: &[(usize, PendingReplacement<P>)]) -> Vec<(usize, usize)> {
+    let key = |program: &Program| {
+        (
+            normalized(&program.name),
+            normalized(program.find_file.as_deref().unwrap_or_default()),
+        )
+    };
+    let mut owners = HashMap::new();
+    for (index, (_, replacement)) in pending.iter().enumerate() {
+        for program in &replacement.removals {
+            owners.insert(key(program), index);
+        }
+    }
+    let mut edges = vec![Vec::new(); pending.len()];
+    let mut dependents = vec![Vec::new(); pending.len()];
+    for (index, (_, replacement)) in pending.iter().enumerate() {
+        for (request, (program, _)) in replacement.requests.iter().enumerate() {
+            if let Some(&owner) = owners.get(&key(program)).filter(|&&owner| owner != index) {
+                edges[index].push((owner, request));
+                dependents[owner].push(index);
+            }
+        }
+    }
+
+    // Drop profiles with no pending source for any request, and their blocked dependents.
+    let mut remaining: Vec<_> = edges.iter().map(Vec::len).collect();
+    let mut dead: Vec<_> = (0..pending.len())
+        .filter(|&index| remaining[index] == 0)
+        .collect();
+    while let Some(index) = dead.pop() {
+        for &dependent in &dependents[index] {
+            remaining[dependent] -= 1;
+            if remaining[dependent] == 0 {
+                dead.push(dependent);
+            }
+        }
+    }
+    let Some(mut index) = remaining.iter().position(|&count| count > 0) else {
+        return Vec::new();
+    };
+    let mut path = Vec::new();
+    let mut visited = vec![None; pending.len()];
+    loop {
+        if let Some(start) = visited[index] {
+            return path.split_off(start);
+        }
+        visited[index] = Some(path.len());
+        let &(owner, request) = edges[index]
+            .iter()
+            .find(|&&(owner, _)| remaining[owner] > 0)
+            .expect("remaining edge to another profile");
+        path.push((index, request));
+        index = owner;
+    }
 }
 
 /// Adds the programs of a `.nip` file.
@@ -205,33 +370,35 @@ pub fn import<D: Database>(
     database: &mut D,
     profile: D::Profile,
     file: &NipProfile,
-) -> Result<Vec<Conflict>> {
+) -> Result<(Vec<Conflict>, bool)> {
     let existing = database.programs(profile)?;
+    let requests = programs_of(file);
     let mut conflicts = Vec::new();
-    for (program, only_new_names) in programs_of(file) {
-        let exists = existing
-            .iter()
-            .any(|entry| program.is(entry) || (only_new_names && same(&program.name, &entry.name)));
-        if exists {
+    for request in &requests {
+        if existing.iter().any(|entry| matches_entry(request, entry)) {
             continue;
         }
-        match add(database, profile, &program) {
+        match add_in_transaction(database, profile, &request.0, true) {
             Ok(()) => {}
             Err(NvApiError::ProgramInUse(conflict)) => conflicts.push(conflict),
             Err(error) => return Err(error),
         }
     }
-    Ok(conflicts)
+    let all_conflicted = !requests.is_empty() && conflicts.len() == requests.len();
+    Ok((conflicts, all_conflicted))
 }
 
-/// Adds the programs of `source` to `target`, with the same result as importing one file after
-/// the other.
+fn matches_entry((program, only_new_names): &(Program, bool), entry: &Application) -> bool {
+    program.is(entry) || (*only_new_names && same(&program.name, &entry.name))
+}
+
+/// Builds the union of the entries explicitly listed across files. The legacy fallback for
+/// bare names applies when comparing a file to existing driver entries.
 pub fn merge(target: &mut NipProfile, source: &NipProfile) {
     let mut programs: Vec<Program> = Vec::new();
-    for (program, only_new_names) in programs_of(target).into_iter().chain(programs_of(source)) {
+    for (program, _) in programs_of(target).into_iter().chain(programs_of(source)) {
         let exists = programs.iter().any(|other| {
-            same(&program.name, &other.name)
-                && (only_new_names || same_file(&program.find_file, &other.find_file))
+            same(&program.name, &other.name) && same_file(&program.find_file, &other.find_file)
         });
         if !exists {
             programs.push(program);
@@ -477,6 +644,127 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_refused_replace_keeps_apps_and_settings_through_a_chain_of_moves() {
+        for owner_first in [true, false] {
+            let mut backend = open_backend(true).expect("mock");
+            let mut owner = file("Owner", &[("owner.exe", "")]);
+            owner.settings.items.push(crate::nip::NipSetting {
+                setting_id: 0x1080_8001,
+                setting_value: "45".into(),
+                ..Default::default()
+            });
+            let mut dependent = file("Dependent", &[("dependent.exe", "")]);
+            dependent.settings.items = owner.settings.items.clone();
+            import(
+                &mut *backend,
+                vec![owner, dependent],
+                NipImportMode::Replace,
+            );
+            let mut replacements = vec![
+                file("Owner", &[("reddeadredemption2.exe", "")]),
+                file("Dependent", &[("owner.exe", "")]),
+                file("Third", &[("dependent.exe", "")]),
+                file("Free", &[("free.exe", "")]),
+            ];
+            if !owner_first {
+                replacements.reverse();
+            }
+            let count = replacements.len();
+            let report = backend
+                .import_nip(
+                    &NipProfiles {
+                        profiles: replacements,
+                    },
+                    NipImportMode::Replace,
+                )
+                .expect("replace");
+            assert_eq!(report.refused_profiles, 3, "{report:?}");
+            assert_eq!(report.summary(count), "Imported 1 profile(s)");
+            assert_eq!(report.conflicts.len(), 3);
+            for (name, executable) in [
+                ("Owner", "owner.exe"),
+                ("Dependent", "dependent.exe"),
+                ("Free", "free.exe"),
+            ] {
+                assert_eq!(
+                    entries(&mut *backend, name),
+                    [(executable.into(), "".into())]
+                );
+                if name != "Free" {
+                    let profile = backend.profile(name, &[]).expect("retained profile");
+                    assert_eq!(
+                        profile.settings[&0x1080_8001].current_value,
+                        crate::model::SettingValue::Dword(45)
+                    );
+                }
+            }
+            assert!(backend.profile("Third", &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_partial_replace_and_an_empty_replace_apply_to_existing_profiles() {
+        let mut backend = open_backend(true).expect("mock");
+        import(
+            &mut *backend,
+            vec![
+                file("Existing", &[("old.exe", "")]),
+                file("Empty", &[("clear.exe", "")]),
+            ],
+            NipImportMode::Replace,
+        );
+        let conflicts = import(
+            &mut *backend,
+            vec![
+                file(
+                    "Existing",
+                    &[("reddeadredemption2.exe", ""), ("free.exe", "")],
+                ),
+                file("Empty", &[]),
+            ],
+            NipImportMode::Replace,
+        );
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].starts_with("Existing: "));
+        assert_eq!(
+            entries(&mut *backend, "Existing"),
+            [("free.exe".into(), "".into())]
+        );
+        assert!(entries(&mut *backend, "Empty").is_empty());
+    }
+
+    #[test]
+    fn swapping_two_programs_keeps_the_cycle_intact_when_a_third_profile_wants_one() {
+        let mut backend = open_backend(true).expect("mock");
+        import(
+            &mut *backend,
+            vec![
+                file("First", &[("a.exe", "")]),
+                file("Second", &[("b.exe", "")]),
+                file("Third", &[("c.exe", "")]),
+            ],
+            NipImportMode::Replace,
+        );
+        let conflicts = import(
+            &mut *backend,
+            vec![
+                file("First", &[("b.exe", "")]),
+                file("Second", &[("c.exe", "")]),
+                file("Third", &[("b.exe", "")]),
+            ],
+            NipImportMode::Replace,
+        );
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].starts_with("First was not imported: "));
+        for (profile, executable) in [("First", "a.exe"), ("Second", "c.exe"), ("Third", "b.exe")] {
+            assert_eq!(
+                entries(&mut *backend, profile),
+                [(executable.into(), "".into())]
+            );
+        }
+    }
+
     /// Regression: entries with a name from the file stayed, whatever their file was.
     #[test]
     fn replacing_removes_entries_with_other_files() {
@@ -520,6 +808,25 @@ mod tests {
             entries(&mut *backend, "New"),
             wanted.map(|(name, find)| (name.to_owned(), find.to_owned()))
         );
+    }
+
+    #[test]
+    fn merging_plain_and_conditional_entries_keeps_both_in_either_order() {
+        let plain = file("New", &[("game.exe", "")]);
+        let conditional = file("New", &[("game.exe", "a.dll")]);
+        for (mut target, source) in [(plain.clone(), &conditional), (conditional.clone(), &plain)] {
+            merge(&mut target, source);
+            let mut backend = open_backend(true).expect("mock");
+            let conflicts = import(&mut *backend, vec![target], NipImportMode::Replace);
+            assert!(conflicts.is_empty(), "{conflicts:?}");
+            assert_eq!(
+                entries(&mut *backend, "New"),
+                [
+                    ("game.exe".into(), "".into()),
+                    ("game.exe".into(), "a.dll".into())
+                ]
+            );
+        }
     }
 
     #[test]

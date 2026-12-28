@@ -584,3 +584,40 @@ fn live_driver_import_moves_a_program() {
     assert_eq!(simulation.contents(NEW).programs, programs("nvx-one.exe"));
     assert_eq!(simulation.contents(old).programs, programs("nvx-two.exe"));
 }
+
+#[test]
+#[ignore = "needs an NVIDIA driver; changes nothing permanently"]
+fn live_driver_replace_preserves_a_blocked_owner_and_allows_a_swap() {
+    let mut simulation = Simulation::start();
+    let other = "nvoxide simulation 2";
+    let with = |name, executable: &str| {
+        let mut profile = new_profile(name);
+        profile.executables.items.push(executable.to_owned());
+        profile
+    };
+    let mut first = with(NEW, "nvx-one.exe");
+    first.settings.items.push(crate::nip::NipSetting {
+        setting_id: 0x1083_5002,
+        setting_value: "60".into(),
+        ..Default::default()
+    });
+    simulation.import(first, NipImportMode::Replace);
+    simulation.import(with(other, "nvx-two.exe"), NipImportMode::Replace);
+    let before = simulation.contents(NEW);
+    assert_eq!(before.settings.len(), 1);
+    let blocked = with(NEW, "nvx-two.exe");
+    let report = simulation.import(blocked.clone(), NipImportMode::Replace);
+    assert_eq!(report.refused_profiles, 1);
+    assert_eq!(simulation.contents(NEW), before);
+
+    let swap = NipProfiles {
+        profiles: vec![blocked, with(other, "nvx-one.exe")],
+    };
+    let report = simulation.api.import_nip(&swap, NipImportMode::Replace);
+    assert_eq!(report.expect("swap"), ImportReport::default());
+    assert_eq!(
+        simulation.contents(NEW).programs,
+        [("nvx-two.exe".into(), String::new())]
+    );
+    assert_eq!(simulation.contents(other).programs, before.programs);
+}

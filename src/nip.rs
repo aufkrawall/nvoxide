@@ -238,7 +238,7 @@ pub fn profile_to_nip(profile: &ProfileData, include_predefined: bool) -> NipPro
 pub struct ImportReport {
     /// One text for each program that belongs to another profile.
     pub conflicts: Vec<String>,
-    /// New profiles that were left out, because none of their programs could be added.
+    /// Profiles skipped because all requested programs belong to other profiles.
     pub refused_profiles: usize,
     /// Settings that this driver does not have.
     pub unknown_settings: usize,
@@ -247,7 +247,7 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
-    /// Without a program, a new profile would have no effect; then `refused` is true.
+    /// A refusal leaves an existing profile intact or skips creating a new one.
     pub fn add_conflicts(&mut self, profile: &str, conflicts: &[Conflict], refused: bool) {
         let what = if refused { " was not imported" } else { "" };
         self.refused_profiles += usize::from(refused);

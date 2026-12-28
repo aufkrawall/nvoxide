@@ -16,8 +16,9 @@
 - **Installed games:** adding or removing an application updates the matching profiles and launcher names without another search.
 - **Damaged or unrelated .nip files:** nvoxide checks the entire XML document before importing. A second root or a misspelled list of settings could previously cause Replace to empty a profile.
 - **Moving an application to another profile by import:** depending on the order of the profiles in the file, the application ended up in neither of them.
+- **Conflicts during Replace:** if every requested application belongs to another profile, the existing profile keeps its applications and settings. The import reports which profiles it skipped.
 - **"Replace" import:** entries of an application that need another file in the same folder than those in the import stayed in the profile.
-- **Importing several files at once:** if they had the same application with different required files, only the last entry was imported.
+- **Importing several files at once:** entries for the same application with different required files, including entries without a requirement, are kept in either file order.
 - **Adding or removing an application:** changes to settings that were not applied yet were lost.
 - **Refresh (Ctrl+R):** the values and profile names found by the first scan disappeared from the value lists.
 - **New profiles:** they were missing in the profile list until the next refresh. If a profile cannot be created, nvoxide returns to an existing one.

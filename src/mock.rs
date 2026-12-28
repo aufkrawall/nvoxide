@@ -16,7 +16,7 @@ use crate::{
     },
     nip::{ImportReport, NipImportMode, NipProfiles, nip_setting_value},
     nvapi::{NvApiError, Result, ScanOutput},
-    programs::{self, Database, Program},
+    programs::{self, Database, Program, Replacement},
 };
 
 const GLOBAL_NAME: &str = "Global Driver Profile";
@@ -29,7 +29,7 @@ struct MockProfile {
     settings: BTreeMap<u32, SettingState>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MockNvApi {
     profiles: BTreeMap<String, usize>, // name -> profile index
     store: Vec<MockProfile>,
@@ -362,21 +362,40 @@ impl crate::driver::Backend for MockNvApi {
     fn import_nip(&mut self, profiles: &NipProfiles, mode: NipImportMode) -> Result<ImportReport> {
         let mut report = ImportReport::default();
         profiles.validate().map_err(NvApiError::InvalidValue)?;
+        // Like NvApi::change, commit the import only if the whole operation succeeds.
+        let mut pending = self.clone();
         let replace = mode == NipImportMode::Replace;
-        for profile in profiles.profiles.iter().filter(|_| replace) {
-            if let Some(index) = self.profiles.get(&profile.profile_name).copied() {
-                programs::remove_unlisted(self, index, profile)?;
+        let replacements = if replace {
+            let targets: Vec<_> = profiles
+                .profiles
+                .iter()
+                .map(|profile| {
+                    (
+                        pending.profiles.get(&profile.profile_name).copied(),
+                        profile,
+                    )
+                })
+                .collect();
+            programs::prepare_replace(&mut pending, &targets)?
+        } else {
+            (0..profiles.profiles.len())
+                .map(|_| Replacement::Apply)
+                .collect()
+        };
+        for (profile, replacement) in profiles.profiles.iter().zip(replacements) {
+            if let Replacement::Preserve(conflicts) = replacement {
+                report.add_conflicts(&profile.profile_name, &conflicts, true);
+                continue;
             }
-        }
-        for profile in &profiles.profiles {
-            let exists = self.profiles.contains_key(&profile.profile_name);
-            let index = self.ensure_profile(&profile.profile_name);
-            let conflicts = programs::import(self, index, profile)?;
-            let without_effect =
-                !exists && !conflicts.is_empty() && self.store[index].applications.is_empty();
-            report.add_conflicts(&profile.profile_name, &conflicts, without_effect);
-            if without_effect {
-                self.delete_profile(&profile.profile_name)?;
+            let exists = pending.profiles.contains_key(&profile.profile_name);
+            let index = pending.ensure_profile(&profile.profile_name);
+            let (conflicts, all_conflicted) = programs::import(&mut pending, index, profile)?;
+            let refused = all_conflicted && (replace || !exists);
+            report.add_conflicts(&profile.profile_name, &conflicts, refused);
+            if refused {
+                if !exists {
+                    pending.delete_profile(&profile.profile_name)?;
+                }
                 continue;
             }
             if replace {
@@ -388,29 +407,30 @@ impl crate::driver::Backend for MockNvApi {
                     .iter()
                     .map(|item| item.setting_id)
                     .collect();
-                let unlisted: Vec<u32> = self.store[index]
+                let unlisted: Vec<u32> = pending.store[index]
                     .settings
                     .values()
                     .filter(|state| state.customized() && !imported_ids.contains(&state.id))
                     .map(|state| state.id)
                     .collect();
                 for id in unlisted {
-                    self.reset_setting(index, id);
+                    pending.reset_setting(index, id);
                 }
             }
             for setting in &profile.settings.items {
                 let ty = crate::model::SettingType::from(setting.value_type);
                 let value = nip_setting_value(setting).map_err(NvApiError::InvalidValue)?;
-                let predefined = self.predefined_value(index, setting.setting_id);
+                let predefined = pending.predefined_value(index, setting.setting_id);
                 let mut state = state(setting.setting_id, ty, value, true);
                 state.predefined_valid = predefined.is_some();
                 if let Some(predefined) = predefined {
                     state.predefined_value = predefined;
                 }
-                self.store[index].settings.insert(state.id, state);
+                pending.store[index].settings.insert(state.id, state);
             }
         }
-        self.regenerate_persisted_text();
+        pending.regenerate_persisted_text();
+        *self = pending;
         Ok(report)
     }
 
@@ -833,5 +853,51 @@ impl MockNvApi {
         }
         let _ = &mut profile_names;
         self.regenerate_persisted_text();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        driver::Backend,
+        nip::{NipFindFile, NipProfile},
+    };
+
+    #[test]
+    fn a_refused_conditional_app_keeps_the_existing_predefined_cover() {
+        let mut backend = MockNvApi::new_mock();
+        let owner = backend.profiles["Red Dead Redemption 2"];
+        let executable = backend.store[owner].applications[0].name.clone();
+        assert!(backend.store[owner].applications[0].predefined);
+        let mut conditional = app(&executable);
+        conditional.file_in_folder = "game.dll".into();
+        backend.store[owner].applications.push(conditional);
+        let before = backend.store[owner].applications.clone();
+
+        let existing = backend.ensure_profile("Existing");
+        backend.store[existing]
+            .applications
+            .push(app("unlisted.exe"));
+        let mut requested = NipProfile {
+            profile_name: "Existing".into(),
+            ..Default::default()
+        };
+        requested.executables.items.push(executable.clone());
+        requested.executable_find_files.items.push(NipFindFile {
+            executable,
+            find_file: "game.dll".into(),
+        });
+        let report = backend
+            .import_nip(
+                &NipProfiles {
+                    profiles: vec![requested],
+                },
+                NipImportMode::Replace,
+            )
+            .expect("replace");
+        assert_eq!(report.refused_profiles, 1);
+        assert_eq!(backend.store[owner].applications, before);
+        assert_eq!(backend.store[existing].applications, [app("unlisted.exe")]);
     }
 }

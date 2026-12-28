@@ -27,7 +27,7 @@ use crate::{
         SettingState, SettingType, SettingValue,
     },
     nip::{ImportReport, NipImportMode, NipProfile, NipProfiles, nip_setting_value},
-    programs::{self, Database, Program},
+    programs::{self, Database, Program, Replacement},
     win32,
 };
 
@@ -190,13 +190,15 @@ impl NvApi {
             None => session.create_profile(as_name(&name)?)?,
         };
         let replace = mode == NipImportMode::Replace;
-        let conflicts = programs::import(session, handle, profile)?;
-        let without_effect = existing.is_none()
-            && !conflicts.is_empty()
-            && applications(session, handle)?.is_empty();
-        report.add_conflicts(&profile.profile_name, &conflicts, without_effect);
-        if without_effect {
-            return session.delete_profile(handle);
+        let (conflicts, all_conflicted) = programs::import(session, handle, profile)?;
+        let refused = all_conflicted && (replace || existing.is_none());
+        report.add_conflicts(&profile.profile_name, &conflicts, refused);
+        if refused {
+            return if existing.is_none() {
+                session.delete_profile(handle)
+            } else {
+                Ok(())
+            };
         }
 
         if replace {
@@ -414,18 +416,32 @@ impl Backend for NvApi {
         let mut report = ImportReport::default();
         profiles.validate().map_err(NvApiError::InvalidValue)?;
         self.change(|api, session| {
-            if mode == NipImportMode::Replace {
-                for profile in &profiles.profiles {
-                    let name = wide(&profile.profile_name)?;
-                    if let Some(handle) = session.find_profile(as_name(&name)?)? {
-                        programs::remove_unlisted(session, handle, profile)?;
+            let replacements = if mode == NipImportMode::Replace {
+                let targets = profiles
+                    .profiles
+                    .iter()
+                    .map(|profile| {
+                        let name = wide(&profile.profile_name)?;
+                        Ok((session.find_profile(as_name(&name)?)?, profile))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                programs::prepare_replace(session, &targets)?
+            } else {
+                (0..profiles.profiles.len())
+                    .map(|_| Replacement::Apply)
+                    .collect()
+            };
+            for (profile, replacement) in profiles.profiles.iter().zip(replacements) {
+                match replacement {
+                    Replacement::Apply => {
+                        api.import_profile(session, profile, mode, &mut report)?
+                    }
+                    Replacement::Preserve(conflicts) => {
+                        report.add_conflicts(&profile.profile_name, &conflicts, true)
                     }
                 }
             }
-            for profile in &profiles.profiles {
-                api.import_profile(session, profile, mode, &mut report)?;
-            }
-            Ok(true)
+            Ok(report.refused_profiles < profiles.profiles.len())
         })?;
         Ok(report)
     }

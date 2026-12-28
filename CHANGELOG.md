@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **"Apply Changes":** the button is bold while there are changes to apply.
+
+### Fixed
+
+- **Resetting a changed setting:** the arrow turns gray as soon as you click it, not only after the change was applied.
+
 ## 0.1.7 - 2026-12-28
 
 ### Fixed

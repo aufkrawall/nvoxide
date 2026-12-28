@@ -1504,10 +1504,11 @@ impl OriginalInspectorApp {
         };
 
         let mut x = band_rect.right() - 10.0;
-        let apply_w = button_width(ui, &apply_label, &theme);
+        let apply_font = toolbar_font(can_apply);
+        let apply_w = button_width(ui, &apply_label, &apply_font, &theme);
         x -= apply_w;
         let apply_tooltip = "Apply the staged changes (Ctrl+S)";
-        let resp = toolbar_button(
+        let resp = toolbar_button_with_font(
             ui,
             icons::check,
             &apply_label,
@@ -1516,12 +1517,13 @@ impl OriginalInspectorApp {
             x,
             y_center,
             &theme,
+            apply_font,
         );
         if resp.clicked() {
             self.inner.apply_edits();
         }
 
-        let reset_w = button_width(ui, "Reset", &theme);
+        let reset_w = button_width(ui, "Reset", &toolbar_font(false), &theme);
         x -= reset_w + 4.0;
         let resp = toolbar_button(
             ui,
@@ -1537,7 +1539,7 @@ impl OriginalInspectorApp {
             self.inner.discard_edits();
         }
 
-        let refresh_w = button_width(ui, &refresh_label, &theme);
+        let refresh_w = button_width(ui, &refresh_label, &toolbar_font(false), &theme);
         x -= refresh_w + 10.0;
         separator(ui, x + 5.0, y_center, &theme);
         let resp = toolbar_button(
@@ -3230,7 +3232,8 @@ impl OriginalInspectorApp {
                 Vec2::splat(22.0),
             );
             let staged = self.inner.edits.settings.contains_key(&id);
-            let resettable = staged || modified;
+            let resetting = staged_reset(&self.inner.edits, id);
+            let resettable = modified && !resetting;
             let undo_resp = ui.interact(undo_rect, Id::unique(("row-undo", id)), Sense::click());
             icons::undo(
                 ui.painter(),
@@ -3247,7 +3250,9 @@ impl OriginalInspectorApp {
             // Wording matches what `reset_value` actually does: a staged edit
             // without a driver-side value is unstaged, a driver-customized
             // setting stages a delete on Apply.
-            undo_resp.on_hover_text(if staged && !customized(state.as_ref()) {
+            undo_resp.on_hover_text(if resetting {
+                "Applying the changes resets this setting"
+            } else if staged && !customized(state.as_ref()) {
                 "Unstage this edit"
             } else if customized(state.as_ref()) {
                 "Reset this setting to the driver default"
@@ -4907,8 +4912,33 @@ fn toolbar_button(
     y_center: f32,
     theme: &NpiTheme,
 ) -> egui::Response {
+    let font = toolbar_font(false);
+    toolbar_button_with_font(ui, icon, label, tooltip, enabled, x, y_center, theme, font)
+}
+
+/// Bold for a button that waits to be used.
+fn toolbar_font(bold: bool) -> FontId {
+    let family = if bold {
+        egui::FontFamily::Name("Bold".into())
+    } else {
+        egui::FontFamily::Proportional
+    };
+    FontId::new(13.0, family)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn toolbar_button_with_font(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    enabled: bool,
+    x: f32,
+    y_center: f32,
+    theme: &NpiTheme,
+    font: FontId,
+) -> egui::Response {
     let icon_size = 17.0;
-    let font = FontId::new(13.0, egui::FontFamily::Proportional);
     let color_measure = if enabled { theme.text } else { theme.text_dim };
     let text_w = ui
         .painter()
@@ -4949,14 +4979,12 @@ fn toolbar_button(
             },
         );
     }
-    let color = if enabled {
-        if hovered {
-            theme.text_strong
-        } else {
-            theme.text
-        }
-    } else {
+    let color = if !enabled {
         theme.text_dim
+    } else if hovered || font.family != egui::FontFamily::Proportional {
+        theme.text_strong
+    } else {
+        theme.text
     };
     let icon_rect = Rect::from_min_size(
         Pos2::new(rect.left() + 10.0, y_center - icon_size / 2.0),
@@ -4982,14 +5010,10 @@ fn toolbar_button(
 }
 
 /// Measures a toolbar button's width without drawing it.
-fn button_width(ui: &mut Ui, label: &str, theme: &NpiTheme) -> f32 {
+fn button_width(ui: &mut Ui, label: &str, font: &FontId, theme: &NpiTheme) -> f32 {
     let text_w = ui
         .painter()
-        .layout_no_wrap(
-            label.to_owned(),
-            FontId::new(13.0, egui::FontFamily::Proportional),
-            theme.text,
-        )
+        .layout_no_wrap(label.to_owned(), font.clone(), theme.text)
         .size()
         .x;
     17.0 + 8.0 + text_w + 20.0
@@ -7078,6 +7102,8 @@ mod ui_tests {
         time: f64,
         texts: Vec<(String, Rect)>,
         looks: Vec<(String, FontId, Color32)>,
+        /// Places of the drawings in the green that marks what can be done.
+        green: Vec<Rect>,
     }
 
     impl WindowTest {
@@ -7101,6 +7127,7 @@ mod ui_tests {
                 time: 0.0,
                 texts: Vec::new(),
                 looks: Vec::new(),
+                green: Vec::new(),
             };
             test.wait(|app| app.profile.is_some());
             test.app.inner.select_profile(profile.into());
@@ -7124,6 +7151,14 @@ mod ui_tests {
                 app.show_upstream(&ctx, ui);
             });
             output.textures_delta.clear();
+            let green = format!("{:?}", self.app.theme().green);
+            self.green = output
+                .shapes
+                .iter()
+                .filter(|shape| !matches!(shape.shape, egui::Shape::Text(_)))
+                .filter(|shape| format!("{:?}", shape.shape).contains(&green))
+                .map(|shape| shape.shape.visual_bounding_rect())
+                .collect();
             self.looks = output
                 .shapes
                 .iter()
@@ -7179,6 +7214,10 @@ mod ui_tests {
                 .unwrap_or_else(|| panic!("{text} is not shown"))
                 .1
                 .center();
+            self.click_at(pos);
+        }
+
+        fn click_at(&mut self, pos: Pos2) {
             self.frame(vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 self.frame(vec![egui::Event::PointerButton {
@@ -7298,6 +7337,53 @@ mod ui_tests {
             assert_ne!(plain.0, changed.0);
             assert_ne!(plain.1, changed.1);
         }
+    }
+
+    /// Regression: the arrow stayed green after a click, as if there were more to reset.
+    #[test]
+    fn the_reset_arrow_is_gray_once_the_reset_is_staged() {
+        const CHANGED: u32 = 0x10E4_1E01;
+        let mut test = WindowTest::open("_MY_CUSTOM_PROFILE");
+        test.app.inner.search = "0x10E41E01".into();
+        test.app.inner.selected_setting_id = Some(CHANGED);
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        // The only green drawing in the right half of the list.
+        let arrow = |test: &WindowTest| {
+            let list = Rect::from_min_max(Pos2::new(700.0, 200.0), Pos2::new(1380.0, 600.0));
+            let green = test.green.iter().find(|rect| list.contains_rect(**rect));
+            green.map(|rect| rect.center())
+        };
+        let place = arrow(&test).expect("something to reset");
+        test.click_at(place);
+        assert!(staged_reset(&test.app.inner.edits, CHANGED));
+        assert_eq!(arrow(&test), None);
+
+        // Another value can be reset again.
+        test.app.inner.stage_value(CHANGED, SettingValue::Dword(7));
+        test.frame(Vec::new());
+        assert!(arrow(&test).is_some());
+    }
+
+    #[test]
+    fn the_apply_button_is_bold_while_there_are_changes() {
+        let mut test = WindowTest::open("Starfield");
+        let bold = |test: &WindowTest| {
+            let label = test
+                .looks
+                .iter()
+                .find(|(t, ..)| t.starts_with("Apply Changes"));
+            label.expect("button").1.family == egui::FontFamily::Name("Bold".into())
+        };
+        assert!(!bold(&test));
+        test.app
+            .inner
+            .stage_value(0x1095_DEF8, SettingValue::Dword(7));
+        test.frame(Vec::new());
+        assert!(bold(&test));
+        test.app.inner.discard_edits();
+        test.frame(Vec::new());
+        assert!(!bold(&test));
     }
 
     /// Regression: the list stayed open.

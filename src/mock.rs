@@ -560,29 +560,24 @@ impl crate::driver::Backend for MockNvApi {
         just_modified: bool,
         progress: &mut dyn FnMut(u32),
     ) -> Result<ScanOutput> {
-        use crate::model::SettingLocation;
         let mut output = ScanOutput::default();
         let total = self.store.len().max(1);
 
-        for (position, profile) in self.store.iter_mut().enumerate() {
+        for (position, profile) in self.store.iter().enumerate() {
             progress((position as u64 * 100 / total as u64) as u32);
-            let is_user = !profile.predefined;
-            if is_user {
-                output.modified_profiles.push(profile.name.clone());
+            if !profile.predefined {
                 output.user_profiles.push(profile.name.clone());
             }
-            for (setting_index, (&id, state)) in profile.settings.iter().enumerate() {
-                if matches!(state.location, SettingLocation::CurrentProfile)
-                    && !state.current_is_predefined
-                {
-                    let modified = !output.modified_profiles.contains(&profile.name);
-                    if modified {
-                        output.modified_profiles.push(profile.name.clone());
-                    }
-                }
-                if just_modified {
-                    continue;
-                }
+            if !profile.predefined
+                || profile.settings.values().any(SettingState::customized)
+                || profile.applications.iter().any(|app| !app.predefined)
+            {
+                output.modified_profiles.push(profile.name.clone());
+            }
+            if just_modified {
+                continue;
+            }
+            for (&id, state) in &profile.settings {
                 if !state.predefined_valid || state.setting_type == SettingType::AnsiString {
                     continue;
                 }
@@ -626,7 +621,6 @@ impl crate::driver::Backend for MockNvApi {
                         profile_count: 1,
                     });
                 }
-                let _ = setting_index;
             }
         }
 

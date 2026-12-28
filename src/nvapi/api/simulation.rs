@@ -538,7 +538,7 @@ fn live_driver_tells_its_own_programs_from_added_ones() {
     let mut simulation = Simulation::start();
     let profiles = simulation.all();
     let untouched = profiles.iter().filter(|profile| {
-        profile.summary.predefined
+        !profile.customized()
             && profile
                 .applications
                 .iter()
@@ -556,6 +556,8 @@ fn live_driver_tells_its_own_programs_from_added_ones() {
     let mut programs = changed.applications.iter();
     let added = programs.find(|program| program.name == "nvoxide-new.exe");
     assert!(!added.expect("added").predefined);
+    let scan = api.scan_profiles(true, &mut |_| {}).expect("scan");
+    assert!(scan.modified_profiles.contains(&name));
 }
 
 /// The new owner comes first in the file.

@@ -665,20 +665,36 @@ mod tests {
 
     /// Regression: a profile of NVIDIA was missing if only its programs were changed.
     #[test]
-    fn a_profile_with_only_a_new_program_is_exported() {
+    fn scans_and_exports_agree_about_a_profile_with_only_a_new_program() {
         let mut backend = open_backend(true).expect("mock");
-        let mut exported = |change: &mut dyn FnMut(&mut dyn Backend)| {
-            change(&mut *backend);
-            let output = customized_profiles(&mut *backend, &mut |_, _| {}).expect("export");
-            let mut names = output.profiles.into_iter().map(|p| p.profile_name);
-            names.any(|name| name == "Starfield")
+        let check = |backend: &mut dyn Backend, expected: bool| {
+            let output = customized_profiles(backend, &mut |_, _| {}).expect("export");
+            let exported = output
+                .profiles
+                .iter()
+                .any(|p| p.profile_name == "Starfield");
+            assert_eq!(exported, expected);
+            for just_modified in [true, false] {
+                let scan = backend
+                    .scan_profiles(just_modified, &mut |_| {})
+                    .expect("scan");
+                let count = scan
+                    .modified_profiles
+                    .iter()
+                    .filter(|p| *p == "Starfield")
+                    .count();
+                assert_eq!(count, usize::from(expected));
+            }
         };
-        assert!(!exported(&mut |backend| {
-            backend.restore_profile("Starfield").expect("restore");
-        }));
-        assert!(exported(&mut |backend| {
-            let added = backend.add_application("Starfield", "mod.exe", None);
-            added.expect("add");
-        }));
+        backend.restore_profile("Starfield").expect("restore");
+        check(&mut *backend, false);
+        backend
+            .add_application("Starfield", "mod.exe", None)
+            .expect("add");
+        check(&mut *backend, true);
+        backend
+            .delete_application("Starfield", &Program::new("mod.exe", None))
+            .expect("delete");
+        check(&mut *backend, false);
     }
 }

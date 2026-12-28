@@ -120,7 +120,8 @@ pub struct InspectorApp {
     edit_text: HashMap<u32, String>,
     selected_setting_id: Option<u32>,
 
-    modified_profiles: Vec<String>,
+    /// None until the first scan, including when scans are disabled.
+    modified_profiles: Option<Vec<String>>,
     scan_progress: u32,
     show_only_csn: bool,
 
@@ -604,7 +605,7 @@ impl InspectorApp {
             edits: ProfileEdits::default(),
             edit_text: HashMap::new(),
             selected_setting_id: None,
-            modified_profiles: Vec::new(),
+            modified_profiles: None,
             scan_progress: 0,
             show_only_csn,
             elevated,
@@ -977,7 +978,7 @@ impl InspectorApp {
     fn on_scan_finished(&mut self, output: ScanOutput) {
         self.scan_in_progress = false;
         self.initial_scan_done = true;
-        self.modified_profiles = output.modified_profiles;
+        self.modified_profiles = Some(output.modified_profiles);
         // A scan for modified profiles collects no values; those of the full scan stay valid.
         if !output.cached.is_empty() {
             let scanned_source = ScannedMetaSource::new(&output.cached);
@@ -994,10 +995,13 @@ impl InspectorApp {
         // The picker memoizes its entries per search query; a changed profile
         // list must invalidate that or created/deleted profiles never show up.
         self.profile_picker_list_query = None;
-        if let Some(deleted) = take_confirmed_deletion(&mut self.deleting_profile, &self.profiles)
-            && self.profile_prefs.remove_favorite(&deleted)
-        {
-            self.surface_save_error();
+        if let Some(deleted) = take_confirmed_deletion(&mut self.deleting_profile, &self.profiles) {
+            if let Some(names) = &mut self.modified_profiles {
+                names.retain(|name| *name != deleted);
+            }
+            if self.profile_prefs.remove_favorite(&deleted) {
+                self.surface_save_error();
+            }
         }
         // Upstream inserts GLOBAL DRIVER PROFILE at index 0 of the combo and
         // selects it whenever there is nothing to restore, so a fresh start
@@ -1196,6 +1200,7 @@ impl InspectorApp {
             profile.applications.len(),
             profile.settings.len()
         );
+        self.update_modified_profile(&profile);
         self.profile = Some(profile);
         self.outgoing = None;
         // The key only knows the number of settings, not which ones they are.
@@ -1238,8 +1243,27 @@ impl InspectorApp {
         }
     }
 
+    /// Keep a completed scan current after saving a setting or editing applications.
+    fn update_modified_profile(&mut self, profile: &ProfileData) {
+        let Some(names) = &mut self.modified_profiles else {
+            return;
+        };
+        let name = &profile.summary.name;
+        if profile.customized() {
+            if !names.contains(name) {
+                names.push(name.clone());
+                names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
+            }
+        } else {
+            names.retain(|other| other != name);
+        }
+    }
+
     /// Shows the new applications of the open profile. Staged changes of its settings stay.
     fn on_applications_changed(&mut self, changed: ProfileData) {
+        self.update_modified_profile(&changed);
+        // The game can change its owner even if the user has since switched profiles.
+        self.match_games(self.games.lookup_all());
         let open = self
             .profile
             .as_mut()
@@ -2785,6 +2809,54 @@ mod tests {
         assert_eq!(app.edit_text.len(), 1);
     }
 
+    #[test]
+    fn installed_games_follow_added_and_removed_applications() {
+        use crate::games::{InstalledGame, Launcher};
+
+        let mut app = app();
+        run_until(&mut app, |app| app.profile.is_some());
+        app.select_profile("Starfield".into());
+        run_until(&mut app, |app| app.profile.is_some());
+        app.execute_confirmation(&Confirmation::RestoreProfile("Starfield".into()));
+        app.start_scan(true);
+        run_until(&mut app, |app| !app.scan_in_progress);
+        let listed = |app: &InspectorApp| {
+            app.modified_profiles
+                .as_ref()
+                .expect("scanned")
+                .iter()
+                .any(|name| name == "Starfield")
+        };
+        assert!(!listed(&app));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.games.start_search(receiver);
+        sender
+            .send(InstalledGame {
+                launcher: Launcher::Steam,
+                name: "Mod".into(),
+                executables: vec![PathBuf::from("mod.exe")],
+            })
+            .expect("send");
+        drop(sender);
+        run_until(&mut app, |app| !app.games.is_searching());
+        assert_eq!(app.games.without_profile(), ["Mod"]);
+        app.add_application_dialog_confirm("mod.exe".into(), String::new());
+        run_until(&mut app, |app| {
+            app.games.launchers_of("Starfield") == Some("Steam")
+        });
+        assert!(app.games.without_profile().is_empty());
+        assert!(listed(&app));
+        app.execute_confirmation(&Confirmation::RemoveApplication {
+            profile: "Starfield".into(),
+            program: crate::programs::Program::new("mod.exe", None),
+        });
+        run_until(&mut app, |app| {
+            app.games.launchers_of("Starfield").is_none()
+        });
+        assert!(!listed(&app));
+        assert_eq!(app.games.without_profile(), ["Mod"]);
+    }
+
     /// Regression: Ctrl+R removed what the full scan had found.
     #[test]
     fn a_rescan_keeps_the_scanned_values() {
@@ -2811,7 +2883,7 @@ mod tests {
         run_until(&mut app, |app| app.profile.is_some());
         app.start_scan(true);
         run_until(&mut app, |app| !app.scan_in_progress);
-        assert!(!app.modified_profiles.is_empty());
+        assert!(!app.modified_profiles.as_ref().expect("scanned").is_empty());
         app.create_profile("Brand New".into());
         let path = std::env::temp_dir().join(format!("nvoxide-all-{}.nip", std::process::id()));
         app.export_customized(path.clone());

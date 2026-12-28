@@ -599,15 +599,27 @@ impl Backend for NvApi {
             };
             let name = wide_to_string(&info.profile_name);
             let user_profile = info.is_predefined == 0;
+            let has_applications = info.num_of_apps > 0;
             let mut modified = user_profile;
             if info.num_of_settings > 0 && !(modified && just_modified) {
                 let scanned = session.for_each_setting(handle, |setting| {
-                    modified |= setting.is_current_predefined == 0;
+                    modified |= setting.setting_location == 0 && setting.is_current_predefined == 0;
                     if !just_modified {
                         let state = setting_to_model(setting, &name, internal)?;
                         add_scanned(&mut output.cached, &mut positions, &name, &state);
                     }
                     Ok(())
+                });
+                match scanned {
+                    Ok(()) | Err(NvApiError::Status { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            // Match ProfileData::customized without constructing strings for every
+            // application, or enumerating them on profiles we already know changed.
+            if !modified && has_applications {
+                let scanned = session.for_each_application(handle, |app| {
+                    modified |= app.is_predefined == 0;
                 });
                 match scanned {
                     Ok(()) | Err(NvApiError::Status { .. }) => {}

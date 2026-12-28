@@ -3782,8 +3782,10 @@ impl OriginalInspectorApp {
         }
 
         // Modified-profiles chip opens a selection menu.
-        if !self.inner.modified_profiles.is_empty() {
-            let label = format!("{} modified profiles", self.inner.modified_profiles.len());
+        if let Some(names) = &self.inner.modified_profiles
+            && !names.is_empty()
+        {
+            let label = format!("{} modified profiles", names.len());
             let w = chip_width(ui, &label) + 24.0;
             let chip_rect =
                 Rect::from_min_size(Pos2::new(x, rect.center().y - 13.0), Vec2::new(w, 26.0));
@@ -3793,7 +3795,9 @@ impl OriginalInspectorApp {
                     Id::unique("modified-profiles-chip"),
                     Sense::click(),
                 )
-                .on_hover_text("Profiles with modified settings");
+                .on_hover_text(
+                    "User profiles and profiles with changed settings or added applications",
+                );
             ui.painter().rect_filled(chip_rect, 13.0, theme.panel_bg);
             ui.painter().text(
                 chip_rect.center(),
@@ -3820,12 +3824,11 @@ impl OriginalInspectorApp {
                             .max_height(320.0)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                let names = self.inner.modified_profiles.clone();
                                 let current = self.inner.selected_profile.clone();
                                 for name in names {
-                                    let selected = is_same_profile(&name, &current);
-                                    if popup_row(ui, &theme, &name, selected, 24.0).clicked() {
-                                        open_profile = Some(name);
+                                    let selected = is_same_profile(name, &current);
+                                    if popup_row(ui, &theme, name, selected, 24.0).clicked() {
+                                        open_profile = Some(name.clone());
                                     }
                                 }
                             });

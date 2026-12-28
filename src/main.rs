@@ -165,19 +165,12 @@ fn main() -> ExitCode {
                 .skip(1)
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
-            if headless {
-                match elevation::run_elevated(&arguments) {
-                    Some(true) => return ExitCode::SUCCESS,
-                    Some(false) => {
-                        eprintln!(
-                            "nvoxide: the command failed in the process with administrator rights"
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                    None => {}
+            if let Some(process) = elevation::relaunch_elevated(&arguments) {
+                // Once launched, never repeat an import, even if Windows loses the result.
+                if !headless {
+                    return ExitCode::SUCCESS;
                 }
-            } else if elevation::relaunch_elevated(&arguments) {
-                return ExitCode::SUCCESS; // the elevated twin takes over
+                return elevated_exit_code(process.wait());
             }
         }
     }
@@ -314,6 +307,20 @@ fn build_native_options(stored_settings: &settings::UserSettings) -> eframe::Nat
         renderer: eframe::Renderer::Software,
         ..Default::default()
     }
+}
+
+#[cfg(target_os = "windows")]
+fn elevated_exit_code(result: std::io::Result<u32>) -> ExitCode {
+    match result {
+        Ok(0) => return ExitCode::SUCCESS,
+        Ok(code) => {
+            eprintln!("nvoxide: the command with administrator rights failed (exit code {code})")
+        }
+        Err(error) => eprintln!(
+            "nvoxide: could not determine the result of the elevated command ({error}). It may have run. Check the result before retrying."
+        ),
+    }
+    ExitCode::FAILURE
 }
 
 fn run_headless(cli: Cli) -> Result<(), String> {
@@ -512,6 +519,17 @@ fn print_help() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_missing_elevated_result_is_a_failure() {
+        assert_eq!(elevated_exit_code(Ok(0)), ExitCode::SUCCESS);
+        assert_eq!(elevated_exit_code(Ok(1)), ExitCode::FAILURE);
+        assert_eq!(
+            elevated_exit_code(Err(std::io::Error::other("no handle"))),
+            ExitCode::FAILURE
+        );
+    }
 
     fn cli(arguments: &str) -> Cli {
         let arguments: Vec<String> = arguments.split(' ').map(str::to_owned).collect();

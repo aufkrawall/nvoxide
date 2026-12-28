@@ -3,13 +3,16 @@
 
 use std::{
     io,
-    os::windows::ffi::OsStringExt,
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::{Path, PathBuf},
 };
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, POINT},
+        Foundation::{HANDLE, POINT, WAIT_OBJECT_0},
         Globalization::{
             CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar, WideCharToMultiByte,
         },
@@ -38,7 +41,7 @@ use windows::{
                 FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, FOLDERID_PublicDesktop,
                 IShellLinkW, IsUserAnAdmin, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC,
                 SEE_MASK_NOCLOSEPROCESS, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify,
-                SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW, ShellLink,
+                SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW, ShellLink,
             },
             WindowsAndMessaging::{
                 FE_FONTSMOOTHINGCLEARTYPE, GetSystemMetrics, MB_ICONWARNING, MessageBoxW,
@@ -58,31 +61,6 @@ pub fn is_user_admin() -> bool {
     unsafe { IsUserAnAdmin() }.as_bool()
 }
 
-/// Starts a program with administrator rights, after Windows has asked the user. Returns
-/// whether it was started.
-pub fn run_as_admin(program: &Path, parameters: &str, directory: Option<&Path>) -> bool {
-    let program = HSTRING::from(program);
-    let parameters = HSTRING::from(parameters);
-    let directory = directory.map(HSTRING::from);
-    let directory = directory
-        .as_ref()
-        .map_or(PCWSTR::null(), |path| PCWSTR(path.as_ptr()));
-    // SAFETY: the strings end with a zero and live until the call returns; the directory
-    // may be null.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("runas"),
-            &program,
-            &parameters,
-            directory,
-            SW_SHOWNORMAL,
-        )
-    };
-    // Documented: larger than 32 on success. Declining the question gives 5.
-    result.0 as isize > 32
-}
-
 /// The error with the number that Windows documents, instead of the one of COM.
 fn system_error(error: windows::core::Error) -> io::Error {
     const WINDOWS_ERROR: i32 = 0x8007_0000_u32 as i32;
@@ -94,12 +72,42 @@ fn system_error(error: windows::core::Error) -> io::Error {
     }
 }
 
-/// Like `run_as_admin`, but waits until the program has ended and returns its exit code.
+/// The shell accepted the launch. Even without a process handle, the command may have run.
+pub struct AdminProcess(Option<OwnedHandle>);
+
+impl AdminProcess {
+    pub fn wait(self) -> io::Result<u32> {
+        let process = self
+            .0
+            .ok_or_else(|| io::Error::other("Windows returned no process handle"))?;
+        let handle = HANDLE(process.as_raw_handle());
+        let mut code = 0;
+        // SAFETY: the owned process handle stays open for both calls.
+        unsafe {
+            if WaitForSingleObject(handle, INFINITE) != WAIT_OBJECT_0 {
+                return Err(io::Error::last_os_error());
+            }
+            GetExitCodeProcess(handle, &mut code).map_err(system_error)?;
+        }
+        Ok(code)
+    }
+}
+
+/// Setup needs the exit code and treats either failure as an error.
 pub fn run_as_admin_and_wait(
     program: &Path,
     parameters: &str,
     directory: Option<&Path>,
 ) -> io::Result<u32> {
+    run_as_admin(program, parameters, directory)?.wait()
+}
+
+/// Only a failed launch permits falling back to running the command here.
+pub fn run_as_admin(
+    program: &Path,
+    parameters: &str,
+    directory: Option<&Path>,
+) -> io::Result<AdminProcess> {
     let program = HSTRING::from(program);
     let parameters = HSTRING::from(parameters);
     let directory = directory.map(HSTRING::from);
@@ -118,19 +126,11 @@ pub fn run_as_admin_and_wait(
     // SAFETY: `cbSize` tells the size of the structure; its strings end with a zero and live
     // until the call returns.
     unsafe { ShellExecuteExW(&mut request) }.map_err(system_error)?;
-    let process = request.hProcess;
-    if process.is_invalid() {
-        return Err(io::Error::other("Windows returned no process"));
-    }
-    let mut code = 0;
-    // SAFETY: the mask above asks for this handle. It is ours and closed once, at the end.
-    unsafe {
-        WaitForSingleObject(process, INFINITE);
-        let result = GetExitCodeProcess(process, &mut code);
-        let _ = CloseHandle(process);
-        result.map_err(system_error)?;
-    }
-    Ok(code)
+    let handle = (!request.hProcess.is_invalid()).then(|| {
+        // SAFETY: SEE_MASK_NOCLOSEPROCESS transfers this valid process handle to us.
+        unsafe { OwnedHandle::from_raw_handle(request.hProcess.0) }
+    });
+    Ok(AdminProcess(handle))
 }
 
 /// From now on, libraries are only loaded from Windows' own folder.
@@ -372,6 +372,28 @@ pub fn text_parameters() -> Option<TextParameters> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_started_process_may_have_no_result() {
+        assert!(AdminProcess(None).wait().is_err());
+
+        // Exercise the real wait without asking for elevation or starting the UI.
+        use std::{
+            os::windows::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        let child = Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--list")
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .expect("list tests");
+        assert_eq!(
+            AdminProcess(Some(child.into())).wait().expect("exit code"),
+            0
+        );
+    }
 
     #[test]
     fn windows_answers() {

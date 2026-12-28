@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- **Running commands as administrator:** if Windows cannot report the result, nvoxide warns you and returns an error. It no longer risks running the same import twice.
 - **Exporting all customized profiles:** profiles that were created or changed after the last scan were missing. The export now reads the current state of all profiles.
 - **Exporting profiles with other applications:** a game profile of NVIDIA was missing in the export if you had only added applications to it.
 - **Importing a file of another kind:** an XML file that is not a profile export, but contains something similar, could empty a profile. Such files are refused now.

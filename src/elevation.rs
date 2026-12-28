@@ -15,33 +15,16 @@ pub fn is_elevated() -> bool {
 }
 
 /// Relaunches the current executable with the same arguments via the UAC
-/// elevation mechanism. Returns true when the elevated process was launched
-/// (the caller should exit immediately), false when the user declined the
-/// prompt or elevation failed (the caller should continue unelevated).
+/// elevation mechanism. Only a declined prompt or failed launch returns `None`.
 #[cfg(target_os = "windows")]
-pub fn relaunch_elevated(arguments: &[String]) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+pub fn relaunch_elevated(arguments: &[String]) -> Option<crate::win32::AdminProcess> {
+    let exe = std::env::current_exe().ok()?;
     // The UAC broker launches the elevated process, so it does not inherit this
     // process's working directory. Pass it explicitly, otherwise relative
     // arguments (`nvoxide foo.nip`) resolve against the broker's
     // directory and the file is silently not found.
     let directory = std::env::current_dir().ok();
-    crate::win32::run_as_admin(&exe, &quote_arguments(arguments), directory.as_deref())
-}
-
-/// Like `relaunch_elevated`, for commands without a window: waits for the result, so a script
-/// finds exported files when this process ends. Returns whether the command succeeded, or
-/// `None` if the elevated process was not started.
-#[cfg(target_os = "windows")]
-pub fn run_elevated(arguments: &[String]) -> Option<bool> {
-    let exe = std::env::current_exe().ok()?;
-    let directory = std::env::current_dir().ok();
-    let arguments = quote_arguments(arguments);
-    crate::win32::run_as_admin_and_wait(&exe, &arguments, directory.as_deref())
-        .ok()
-        .map(|code| code == 0)
+    crate::win32::run_as_admin(&exe, &quote_arguments(arguments), directory.as_deref()).ok()
 }
 
 /// Standard Windows command-line quoting (CommandLineToArgvW rules).
@@ -87,9 +70,4 @@ pub fn is_elevated() -> bool {
     // No elevation concept on non-Windows hosts (mock backend only); behave as
     // elevated so no settings get dimmed.
     true
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn relaunch_elevated(_arguments: &[String]) -> bool {
-    false
 }

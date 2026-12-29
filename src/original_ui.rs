@@ -515,7 +515,7 @@ fn waiting_indicator(ui: &mut Ui, color: Color32) {
 }
 
 /// The button stays gray after "Apply Changes", so it says where applied changes are undone.
-const RESET_TOOLTIP: &str = "Reset — discard changes that are not applied yet.\n\nTo undo applied changes, use the arrow of the selected setting, or “Defaults” for the whole profile.";
+const DISCARD_TOOLTIP: &str = "Discard the changes that are not applied yet.\n\nTo undo applied changes, use the arrow of the selected setting, or “Defaults” for the whole profile.";
 
 /// The same in every theme, because the title bar with its globe is always dark.
 const GLOBAL_PROFILE_BLUE: Color32 = Color32::from_rgb(0x3F, 0xA3, 0xF5);
@@ -1339,7 +1339,7 @@ impl OriginalInspectorApp {
         let can_apply = !self.inner.edits.is_empty()
             && !self.inner.pending_apply
             && self.inner.profile.is_some();
-        let can_reset = !self.inner.edits.is_empty() && !self.inner.pending_apply;
+        let can_discard = !self.inner.edits.is_empty() && !self.inner.pending_apply;
 
         let mut x = band_rect.left() + 10.0;
         // Below ~1100 pt width the left cluster becomes icon-only so the
@@ -1352,7 +1352,7 @@ impl OriginalInspectorApp {
             ui,
             icons::restore_defaults,
             label_of("Defaults"),
-            "Defaults — restore profiles to driver defaults",
+            "Defaults — reset profiles to NVIDIA's defaults",
             true,
             x,
             y_center,
@@ -1365,17 +1365,22 @@ impl OriginalInspectorApp {
         }
         if defaults_open {
             let mut action: Option<u8> = None;
+            let labels = [
+                "Reset this profile to NVIDIA defaults",
+                "Reset ALL profiles to NVIDIA defaults",
+            ];
+            let width = menu_width(ui, &labels);
             if let Some(area_rect) = dropdown(
                 ui,
                 Id::unique("defaults-menu"),
                 resp.rect,
-                240.0,
+                width,
                 &theme,
                 |ui| {
-                    if menu_item(ui, &theme, "Restore current profile") {
+                    if menu_item(ui, &theme, labels[0]) {
                         action = Some(0);
                     }
-                    if menu_item(ui, &theme, "Restore ALL profiles") {
+                    if menu_item(ui, &theme, labels[1]) {
                         action = Some(1);
                     }
                 },
@@ -1550,14 +1555,14 @@ impl OriginalInspectorApp {
             self.inner.apply_edits();
         }
 
-        let reset_w = button_width(ui, "Reset", &toolbar_font(false), &theme);
-        x -= reset_w + 4.0;
+        let discard_w = button_width(ui, "Discard", &toolbar_font(false), &theme);
+        x -= discard_w + 4.0;
         let resp = toolbar_button(
             ui,
             icons::undo,
-            "Reset",
-            RESET_TOOLTIP,
-            can_reset,
+            "Discard",
+            DISCARD_TOOLTIP,
+            can_discard,
             x,
             y_center,
             &theme,
@@ -1592,27 +1597,34 @@ impl OriginalInspectorApp {
         if open {
             let mut action: Option<u8> = None;
             let mut toggle_predefined = false;
+            let labels = [
+                "Export current profile…",
+                "Export all customized profiles…",
+                "Export all profiles (NVIDIA text format)…",
+            ];
+            let predefined = "Include NVIDIA predefined values (current profile)";
+            let width = menu_width(ui, &labels).max(flyout_check_width(ui, predefined));
             if let Some(area_rect) = dropdown(
                 ui,
                 Id::unique("export-menu"),
                 resp.rect,
-                340.0,
+                width,
                 theme,
                 |ui| {
-                    if menu_item(ui, theme, "Export current profile…") {
+                    if menu_item(ui, theme, labels[0]) {
                         action = Some(0);
                     }
-                    if menu_item(ui, theme, "Export all customized profiles…") {
+                    if menu_item(ui, theme, labels[1]) {
                         action = Some(1);
                     }
-                    if menu_item(ui, theme, "Export all profiles (NVIDIA text format)…") {
+                    if menu_item(ui, theme, labels[2]) {
                         action = Some(2);
                     }
                     menu_separator(ui, theme);
                     if flyout_check(
                         ui,
                         theme,
-                        "Include NVIDIA predefined values (current profile)",
+                        predefined,
                         self.inner.settings.export_include_predefined,
                     ) {
                         toggle_predefined = true;
@@ -1673,11 +1685,16 @@ impl OriginalInspectorApp {
         if open {
             let mut action: Option<u8> = None;
             let mut mode_change: Option<ImportMode> = None;
+            let labels = [
+                "Import .nip profile(s)…",
+                "Import all profiles (NVIDIA text format)…",
+            ];
+            let width = menu_width(ui, &labels);
             if let Some(area_rect) = dropdown(
                 ui,
                 Id::unique("import-menu"),
                 resp.rect,
-                320.0,
+                width,
                 theme,
                 |ui| {
                     ui.horizontal(|ui| {
@@ -1706,10 +1723,10 @@ impl OriginalInspectorApp {
                         }
                     });
                     menu_separator(ui, theme);
-                    if menu_item(ui, theme, "Import .nip profile(s)…") {
+                    if menu_item(ui, theme, labels[0]) {
                         action = Some(0);
                     }
-                    if menu_item(ui, theme, "Import all profiles (NVIDIA text format)…") {
+                    if menu_item(ui, theme, labels[1]) {
                         action = Some(1);
                     }
                 },
@@ -4152,6 +4169,11 @@ fn about_updates_section(app: &mut InspectorApp, ui: &mut Ui, theme: &NpiTheme) 
     }
 }
 
+/// Width that `flyout_check` needs for its label.
+fn flyout_check_width(ui: &Ui, label: &str) -> f32 {
+    30.0 + text_width(ui, label, 12.5) + 8.0
+}
+
 /// Left-aligned checkbox row of the filter flyout; returns true when clicked.
 fn flyout_check(ui: &mut Ui, theme: &NpiTheme, label: &str, checked: bool) -> bool {
     let (rect, resp) =
@@ -4422,7 +4444,8 @@ fn dropdown_on<R>(
         frame.show(ui, |ui| {
             // The window edge is not near.
             ui.spacing_mut().scroll.bar_outer_margin = 0.0;
-            ui.set_min_width(width);
+            // Without a maximum, rows fill the 600 points that egui offers every area.
+            ui.set_width(width);
             content(ui);
         })
     });
@@ -4913,6 +4936,21 @@ fn popup_row_lit(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+/// Width of a menu that fits its entries.
+fn menu_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let widths = labels.iter().map(|label| text_width(ui, label, 13.5));
+    widths.fold(0.0, f32::max) + 16.0
+}
+
+/// Whole points with some room, so that rounding never shortens the text.
+fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
+    let font = FontId::new(size, egui::FontFamily::Proportional);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    galley.size().x.ceil() + 1.0
 }
 
 fn menu_item(ui: &mut Ui, theme: &NpiTheme, label: &str) -> bool {
@@ -5944,18 +5982,19 @@ fn confirmation_dialogs(app: &mut InspectorApp, ctx: &egui::Context) {
     let theme = NpiTheme::by_name(&app.settings.theme);
     let frame = dialog_frame(&theme);
     let modal = match &confirmation {
-        Confirmation::RestoreProfile(_) => {
+        // It takes effect at once, so it names the profile.
+        Confirmation::RestoreProfile(name) => {
             egui::Modal::new(egui::Id::unique("confirm-restore-profile"))
                 .frame(frame)
                 .show(ctx, |ui| {
-                    ui.label("Restore profile to NVIDIA driver defaults?");
+                    ui.label(format!("Reset “{name}” to NVIDIA's defaults?"));
                     dialog_buttons(ui, &theme, &mut result);
                 })
         }
         Confirmation::RestoreAll => egui::Modal::new(egui::Id::unique("confirm-restore-all"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.label("Really restore ALL profiles to driver defaults?");
+                ui.label("Really reset ALL profiles to NVIDIA's defaults?");
                 dialog_buttons(ui, &theme, &mut result);
             }),
         Confirmation::DeleteProfile(name) => {
@@ -7665,6 +7704,63 @@ mod ui_tests {
             })
         ));
         assert!(test.app.inner.value_menu.is_none());
+    }
+
+    /// Regression: the entries reached far beyond their text, up to 600 points.
+    #[test]
+    fn toolbar_menus_are_as_wide_as_their_text() {
+        let mut test = WindowTest::open("Starfield");
+        for (button, longest) in [
+            ("Defaults", "Reset this profile to NVIDIA defaults"),
+            (
+                "Export",
+                "Include NVIDIA predefined values (current profile)",
+            ),
+            ("Import", "Import all profiles (NVIDIA text format)…"),
+        ] {
+            test.click(button);
+            test.frame(Vec::new());
+            let text = test.texts.iter().find(|(shown, _)| shown == longest);
+            let text = text.unwrap_or_else(|| panic!("{longest} is cut off")).1;
+            // Just outside the menu, right of its longest text.
+            let outside = text.right_center() + Vec2::new(24.0, 0.0);
+            let layer = test.ctx.layer_id_at(outside);
+            assert!(
+                layer.is_none_or(|layer| layer.order == egui::Order::Background),
+                "{button}: {layer:?}"
+            );
+            let inside = test.ctx.layer_id_at(text.center()).expect("menu");
+            assert_eq!(inside.order, egui::Order::Foreground);
+            test.click_at(Pos2::new(700.0, 700.0));
+        }
+    }
+
+    #[test]
+    fn filter_menus_show_their_whole_text() {
+        let mut test = WindowTest::open("Starfield");
+        test.app.inner.filter_menu_open = true;
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        assert!(test.shows("Common: add settings active in the profile"));
+        assert!(test.shows("Add predefined app list to common values"));
+        test.app.inner.filter_menu_open = false;
+        test.app.inner.group_filter_open = true;
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        for option in test.app.group_filter_options().iter().take(10) {
+            assert!(test.shows(option), "{option}");
+        }
+    }
+
+    #[test]
+    fn resetting_a_profile_names_it() {
+        let mut test = WindowTest::open("Starfield");
+        test.click("Defaults");
+        test.frame(Vec::new());
+        test.click("Reset this profile to NVIDIA defaults");
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        assert!(test.shows("Reset “Starfield” to NVIDIA's defaults?"));
     }
 
     /// Regression: with light apps in Windows, every dialog crashed nvoxide.

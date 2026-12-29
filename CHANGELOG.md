@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **"Discard" button:** it was called "Reset", which sounded like going back to the defaults. It still discards the changes that are not applied yet.
+- **"Defaults" menu:** its entries say that they reset one or all profiles to NVIDIA's defaults, and the question before it names the profile.
+
+### Fixed
+
+- **Menus of the toolbar:** "Defaults", "Export" and "Import" are only as wide as their text. The other menus are no longer wider than intended either.
+
 ## 0.1.12 - 2026-12-29
 
 ### Added

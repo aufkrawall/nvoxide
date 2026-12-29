@@ -23,12 +23,14 @@ pub enum ProfileFilter {
     Favorites,
     /// Profiles of the games installed on this PC.
     Installed,
+    /// User profiles and profiles with changed settings or added applications.
+    Modified,
 }
 
 impl ProfileFilter {
     /// Unknown values, for example from a newer version, fall back to `All`.
     fn parse(raw: &str) -> Self {
-        [Self::Favorites, Self::Installed]
+        [Self::Favorites, Self::Installed, Self::Modified]
             .into_iter()
             .find(|filter| raw.eq_ignore_ascii_case(filter.as_str()))
             .unwrap_or_default()
@@ -39,6 +41,7 @@ impl ProfileFilter {
             Self::All => "All",
             Self::Favorites => "Favorites",
             Self::Installed => "Installed",
+            Self::Modified => "Modified",
         }
     }
 }
@@ -78,7 +81,7 @@ impl ProfilePrefs {
         Self::load_from(settings::sibling_data_file("nvoxide.xml"))
     }
 
-    fn load_from(path: PathBuf) -> Self {
+    pub(crate) fn load_from(path: PathBuf) -> Self {
         let document: Document =
             settings::read_document(&path, |text| from_str(text).ok()).unwrap_or_default();
         let mut prefs = Self {
@@ -176,20 +179,31 @@ pub struct PickerEntry {
     pub kind: ProfileKind,
 }
 
-/// Rows of the profile picker: the global profile, favorites, everything else.
+/// Parts of the list, from top to bottom. A profile is only in the first one that fits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PickerSection {
+    Favorites,
+    Installed,
+    Modified,
+    Others,
+}
+
+/// Rows of the profile picker: the global profile, favorites and everything else. Without a
+/// filter, installed games and modified profiles come before the rest.
 #[derive(Debug, Default)]
 pub struct PickerList {
     pub entries: Vec<PickerEntry>,
-    /// Row that starts the profiles below the favorites, if both parts exist.
-    pub divider: Option<usize>,
+    /// Rows that start another section below the first one.
+    pub dividers: Vec<usize>,
 }
 
 impl PickerList {
-    /// `query` must be trimmed and lower case.
+    /// `modified` are the names found by the scan. `query` must be trimmed and lower case.
     pub fn build(
         profiles: &[ProfileSummary],
         prefs: &ProfilePrefs,
         games: &GameLibrary,
+        modified: &[String],
         query: &str,
     ) -> Self {
         let matches = |name: &str| query.is_empty() || name.to_lowercase().contains(query);
@@ -200,30 +214,50 @@ impl PickerList {
                 kind: ProfileKind::Global,
             });
         }
-        let (favorites, others): (Vec<_>, Vec<_>) = profiles
+        let modified: HashSet<&str> = modified.iter().map(String::as_str).collect();
+        let is_installed = |name: &str| games.launchers_of(name).is_some();
+        let mut listed: Vec<(PickerSection, PickerEntry)> = profiles
             .iter()
             .filter(|summary| !is_global_profile(&summary.name) && matches(&summary.name))
-            .filter(|summary| {
-                prefs.filter != ProfileFilter::Installed
-                    || games.launchers_of(&summary.name).is_some()
+            .filter(|summary| match prefs.filter {
+                ProfileFilter::All => true,
+                ProfileFilter::Favorites => prefs.is_favorite(&summary.name),
+                ProfileFilter::Installed => is_installed(&summary.name),
+                ProfileFilter::Modified => modified.contains(summary.name.as_str()),
             })
-            .map(|summary| PickerEntry {
-                name: summary.name.clone(),
-                kind: if summary.predefined {
+            .map(|summary| {
+                let name = summary.name.as_str();
+                let section = if prefs.is_favorite(name) {
+                    PickerSection::Favorites
+                } else if prefs.filter != ProfileFilter::All {
+                    PickerSection::Others
+                } else if is_installed(name) {
+                    PickerSection::Installed
+                } else if modified.contains(name) {
+                    PickerSection::Modified
+                } else {
+                    PickerSection::Others
+                };
+                let kind = if summary.predefined {
                     ProfileKind::Predefined
                 } else {
                     ProfileKind::User
-                },
+                };
+                let name = summary.name.clone();
+                (section, PickerEntry { name, kind })
             })
-            .partition(|entry| prefs.is_favorite(&entry.name));
-        let has_favorites = !favorites.is_empty();
-        entries.extend(favorites);
-        let mut divider = None;
-        if prefs.filter != ProfileFilter::Favorites {
-            divider = (has_favorites && !others.is_empty()).then_some(entries.len());
-            entries.extend(others);
-        }
-        Self { entries, divider }
+            .collect();
+        // Stable, so each section keeps the alphabetical order of the profiles.
+        listed.sort_by_key(|(section, _)| *section);
+        let first = entries.len();
+        let dividers = listed
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0].0 != pair[1].0)
+            .map(|(index, _)| first + index + 1)
+            .collect();
+        entries.extend(listed.into_iter().map(|(_, entry)| entry));
+        Self { entries, dividers }
     }
 }
 
@@ -341,43 +375,41 @@ mod tests {
             ("Gamma", true),
         ]);
 
-        let plain = PickerList::build(&all, &prefs, &GameLibrary::new(), "");
+        let plain = PickerList::build(&all, &prefs, &GameLibrary::new(), &[], "");
         assert_eq!(
             names(&plain),
             [GLOBAL_PROFILE_NAME, "Alpha", "Beta", "Gamma"]
         );
-        assert_eq!(plain.divider, None);
+        assert!(plain.dividers.is_empty());
         assert_eq!(plain.entries[2].kind, ProfileKind::User);
 
         // "Missing" has no profile right now and must not show up as a row.
         prefs.toggle_favorite("Gamma");
         prefs.toggle_favorite("Missing");
-        let list = PickerList::build(&all, &prefs, &GameLibrary::new(), "");
+        let list = PickerList::build(&all, &prefs, &GameLibrary::new(), &[], "");
         assert_eq!(
             names(&list),
             [GLOBAL_PROFILE_NAME, "Gamma", "Alpha", "Beta"]
         );
-        assert_eq!(list.divider, Some(2));
+        assert_eq!(list.dividers, [2]);
 
         prefs.set_filter(ProfileFilter::Favorites);
-        let list = PickerList::build(&all, &prefs, &GameLibrary::new(), "");
+        let list = PickerList::build(&all, &prefs, &GameLibrary::new(), &[], "");
         assert_eq!(names(&list), [GLOBAL_PROFILE_NAME, "Gamma"]);
-        assert_eq!(list.divider, None);
+        assert!(list.dividers.is_empty());
         assert!(
-            PickerList::build(&all, &prefs, &GameLibrary::new(), "alpha")
+            PickerList::build(&all, &prefs, &GameLibrary::new(), &[], "alpha")
                 .entries
                 .is_empty()
         );
         cleanup(&prefs);
     }
 
-    #[test]
-    fn the_installed_filter_lists_profiles_of_installed_games() {
-        let mut prefs = temp_prefs("installed");
-        let all = profiles(&[("Alpha", true), ("Beta", false), ("Gamma", true)]);
+    /// Every game has the name of its profile.
+    fn installed(names: &[&str]) -> GameLibrary {
         let mut games = GameLibrary::new();
         let (tx, rx) = std::sync::mpsc::channel();
-        for name in ["Alpha", "Gamma"] {
+        for &name in names {
             let executables = vec![PathBuf::from(name)];
             tx.send(InstalledGame {
                 launcher: Launcher::Steam,
@@ -388,11 +420,66 @@ mod tests {
         }
         games.start_search(rx);
         let (request, _) = games.poll().expect("new games");
-        games.on_matched(
-            request,
-            Ok(vec![vec![Some("Alpha".into())], vec![Some("Gamma".into())]]),
-        );
+        let matched = names.iter().map(|name| vec![Some((*name).into())]);
+        games.on_matched(request, Ok(matched.collect()));
+        games
+    }
 
+    #[test]
+    fn all_profiles_start_with_favorites_installed_and_modified_ones() {
+        let mut prefs = temp_prefs("sections");
+        let all = profiles(&[
+            ("Alpha", true),
+            ("Beta", true),
+            ("Delta", true),
+            ("Epsilon", true),
+            ("Gamma", false),
+            ("Zeta", true),
+        ]);
+        let games = installed(&["Epsilon", "Zeta"]);
+        // Each one is listed once, in the first section that fits.
+        let modified = ["Delta", "Gamma", "Zeta"].map(String::from);
+        prefs.toggle_favorite("Gamma");
+        let list = PickerList::build(&all, &prefs, &games, &modified, "");
+        assert_eq!(
+            names(&list),
+            [
+                GLOBAL_PROFILE_NAME,
+                "Gamma",
+                "Epsilon",
+                "Zeta",
+                "Delta",
+                "Alpha",
+                "Beta"
+            ]
+        );
+        assert_eq!(list.dividers, [2, 4, 5]);
+        cleanup(&prefs);
+    }
+
+    #[test]
+    fn the_modified_filter_lists_modified_profiles() {
+        let mut prefs = temp_prefs("modified");
+        let all = profiles(&[("Alpha", true), ("Beta", false), ("Gamma", true)]);
+        let modified = ["Beta", "Gamma", "Global Driver Profile"].map(String::from);
+        prefs.toggle_favorite("Alpha");
+        prefs.toggle_favorite("Gamma");
+        prefs.set_filter(ProfileFilter::Modified);
+        assert_eq!(
+            ProfilePrefs::load_from(prefs.path().to_owned()).filter(),
+            ProfileFilter::Modified
+        );
+        let list = PickerList::build(&all, &prefs, &installed(&["Beta"]), &modified, "");
+        assert_eq!(names(&list), [GLOBAL_PROFILE_NAME, "Gamma", "Beta"]);
+        assert_eq!(list.dividers, [2]);
+        cleanup(&prefs);
+    }
+
+    #[test]
+    fn the_installed_filter_lists_profiles_of_installed_games() {
+        let mut prefs = temp_prefs("installed");
+        let all = profiles(&[("Alpha", true), ("Beta", false), ("Gamma", true)]);
+        let games = installed(&["Alpha", "Gamma"]);
         prefs.set_filter(ProfileFilter::Installed);
         prefs.toggle_favorite("Beta");
         prefs.toggle_favorite("Gamma");
@@ -400,9 +487,9 @@ mod tests {
             ProfilePrefs::load_from(prefs.path().to_owned()).filter(),
             ProfileFilter::Installed
         );
-        let list = PickerList::build(&all, &prefs, &games, "");
+        let list = PickerList::build(&all, &prefs, &games, &[], "");
         assert_eq!(names(&list), [GLOBAL_PROFILE_NAME, "Gamma", "Alpha"]);
-        assert_eq!(list.divider, Some(2));
+        assert_eq!(list.dividers, [2]);
         cleanup(&prefs);
     }
 
@@ -410,7 +497,7 @@ mod tests {
     fn a_search_hit_in_the_first_row_is_not_the_global_profile() {
         let prefs = temp_prefs("search");
         let all = profiles(&[("Alpha", true), ("Beta", false)]);
-        let list = PickerList::build(&all, &prefs, &GameLibrary::new(), "bet");
+        let list = PickerList::build(&all, &prefs, &GameLibrary::new(), &[], "bet");
         assert_eq!(names(&list), ["Beta"]);
         assert_eq!(list.entries[0].kind, ProfileKind::User);
     }

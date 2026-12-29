@@ -100,7 +100,7 @@ pub struct InspectorApp {
     settings: UserSettings,
     profile_meta_service: DrsMetaService,
     pending_describe_ids: HashSet<u32>,
-    scan_in_progress: bool,
+    pub(crate) scan_in_progress: bool,
 
     profiles: Vec<ProfileSummary>,
     total_profile_count: usize,
@@ -846,7 +846,7 @@ impl InspectorApp {
                 }
                 DriverEvent::GamesMatched { request, profiles } => {
                     self.games.on_matched(request, profiles);
-                    self.refresh_installed_profiles();
+                    self.refresh_profile_picker();
                 }
                 DriverEvent::ProfileLoaded(profile) => self.on_profile_loaded(profile),
                 DriverEvent::ApplicationsChanged(profile) => self.on_applications_changed(profile),
@@ -946,16 +946,22 @@ impl InspectorApp {
         }
     }
 
-    /// Shows newly matched games in the "Installed" list without moving the
-    /// keyboard selection to another profile.
-    fn refresh_installed_profiles(&mut self) {
+    /// Shows newly matched games and modified profiles in the picker without moving
+    /// the keyboard selection to another profile.
+    fn refresh_profile_picker(&mut self) {
         let Some(query) = &self.profile_picker_list_query else {
             return;
         };
-        if self.profile_prefs.filter() != ProfileFilter::Installed {
+        if self.profile_prefs.filter() == ProfileFilter::Favorites {
             return;
         }
-        let list = PickerList::build(&self.profiles, &self.profile_prefs, &self.games, query);
+        let list = PickerList::build(
+            &self.profiles,
+            &self.profile_prefs,
+            &self.games,
+            self.modified_profiles.as_deref().unwrap_or_default(),
+            query,
+        );
         let current = self
             .profile_picker_list
             .entries
@@ -1257,14 +1263,16 @@ impl InspectorApp {
             return;
         };
         let name = &profile.summary.name;
+        if profile.customized() == names.contains(name) {
+            return;
+        }
         if profile.customized() {
-            if !names.contains(name) {
-                names.push(name.clone());
-                names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
-            }
+            names.push(name.clone());
+            names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
         } else {
             names.retain(|other| other != name);
         }
+        self.refresh_profile_picker();
     }
 
     /// Shows the new applications of the open profile. Staged changes of its settings stay.

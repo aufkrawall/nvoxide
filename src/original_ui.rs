@@ -1030,6 +1030,7 @@ impl OriginalInspectorApp {
                 &self.inner.profiles,
                 &self.inner.profile_prefs,
                 &self.inner.games,
+                self.inner.modified_profiles.as_deref().unwrap_or_default(),
                 &query,
             );
             self.inner.profile_picker_list_query = Some(query);
@@ -1061,12 +1062,15 @@ impl OriginalInspectorApp {
                         bottom: 6,
                     });
                 frame.show(ui, |ui| {
-                    ui.set_min_width(rect.width().max(320.0));
+                    // Wide enough for the filters in one line.
+                    ui.set_min_width(rect.width().max(440.0));
 
                     // Search field with auto focus on first frame.
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut self.inner.profile_search)
-                            .hint_text(egui::RichText::new("Search profiles…").color(theme.text_dim))
+                            .hint_text(
+                                egui::RichText::new("Search profiles…").color(theme.text_dim),
+                            )
                             .desired_width(ui.available_width())
                             .frame(Frame::NONE),
                     );
@@ -1079,6 +1083,7 @@ impl OriginalInspectorApp {
                             ("All profiles", ProfileFilter::All),
                             ("Favorites", ProfileFilter::Favorites),
                             ("Installed", ProfileFilter::Installed),
+                            ("Modified", ProfileFilter::Modified),
                         ] {
                             if menu_item_selected(ui, &theme, label, filter == choice, 104.0) {
                                 new_filter = Some(choice);
@@ -1167,8 +1172,12 @@ impl OriginalInspectorApp {
                                 index == self.inner.profile_pick_index,
                                 self.inner.profile_prefs.is_favorite(&entry.name),
                                 self.inner.games.launchers_of(&entry.name),
+                                self.inner
+                                    .modified_profiles
+                                    .as_ref()
+                                    .is_some_and(|names| names.contains(&entry.name)),
                             );
-                            if list.divider == Some(index) {
+                            if list.dividers.contains(&index) {
                                 ui.painter().hline(
                                     row_resp.rect.x_range(),
                                     row_resp.rect.top() - 1.0,
@@ -1193,20 +1202,30 @@ impl OriginalInspectorApp {
                             }
                         }
                     });
-                    let favorites_only = filter == ProfileFilter::Favorites;
                     let nothing_listed = self.inner.profile_search.trim().is_empty()
-                        && entries.iter().all(|entry| entry.kind == ProfileKind::Global);
+                        && entries
+                            .iter()
+                            .all(|entry| entry.kind == ProfileKind::Global);
                     if filter == ProfileFilter::Installed {
                         installed_games_note(ui, &theme, &self.inner.games, nothing_listed);
                     }
                     if nothing_listed {
-                        if favorites_only {
-                            ui.label(
-                                egui::RichText::new(
-                                    "No favorites yet — click the star next to a profile to add it.",
-                                )
-                                .color(theme.text_dim),
-                            );
+                        let note = match filter {
+                            ProfileFilter::Favorites => {
+                                "No favorites yet — click the star next to a profile to add it."
+                            }
+                            ProfileFilter::Modified if self.inner.scan_in_progress => {
+                                "Looking for modified profiles…"
+                            }
+                            ProfileFilter::Modified if self.inner.modified_profiles.is_none() => {
+                                "Not searched yet — press Ctrl+R to look for modified profiles."
+                            }
+                            ProfileFilter::Modified => "No modified profiles.",
+                            // Installed games have their own note.
+                            ProfileFilter::All | ProfileFilter::Installed => "",
+                        };
+                        if !note.is_empty() {
+                            ui.label(egui::RichText::new(note).color(theme.text_dim));
                         }
                     } else if entries.is_empty() {
                         ui.label(
@@ -1215,7 +1234,7 @@ impl OriginalInspectorApp {
                             } else {
                                 "No matching profiles — clear the search to see all."
                             })
-                                .color(theme.text_dim),
+                            .color(theme.text_dim),
                         );
                     } else {
                         ui.add_space(2.0);
@@ -4748,6 +4767,7 @@ fn picker_row(
     picked: bool,
     favorite: bool,
     launchers: Option<&str>,
+    modified: bool,
 ) -> (egui::Response, bool) {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
@@ -4777,13 +4797,16 @@ fn picker_row(
         (egui::FontFamily::Proportional, theme.text_strong)
     };
     let font = FontId::new(13.5, family);
-    // Installed games name their launcher in front of the star.
+    // Installed games name their launcher in front of the star. The global profile is
+    // always in its place, so it needs no explanation.
     let mut name_width = rect.width() - 64.0;
-    if let Some(launchers) = launchers {
+    let modified = (modified && entry.kind != ProfileKind::Global).then_some("Modified");
+    let tags: Vec<&str> = modified.into_iter().chain(launchers).collect();
+    if !tags.is_empty() {
         let label = ui.painter().text(
             Pos2::new(rect.right() - 34.0, rect.center().y),
             Align2::RIGHT_CENTER,
-            launchers,
+            tags.join(" · "),
             FontId::new(11.5, egui::FontFamily::Proportional),
             theme.text_dim,
         );
@@ -7032,8 +7055,17 @@ mod ui_tests {
         };
         let mut result = (false, false);
         click_at(Pos2::new(x, 13.0), |ui| {
-            let (row, star) =
-                picker_row(ui, &theme, &entry, 26.0, false, false, false, Some("Steam"));
+            let (row, star) = picker_row(
+                ui,
+                &theme,
+                &entry,
+                26.0,
+                false,
+                false,
+                false,
+                Some("Steam"),
+                true,
+            );
             result.0 |= row.clicked();
             result.1 |= star;
         });
@@ -7376,6 +7408,44 @@ mod ui_tests {
             assert_ne!(plain.0, changed.0);
             assert_ne!(plain.1, changed.1);
         }
+    }
+
+    #[test]
+    fn the_profile_list_can_be_filtered_to_modified_profiles() {
+        let mut test = WindowTest::open("Starfield");
+        // An own file, because other tests load the shared one at the same time.
+        let file = format!("nvoxide-picker-{}.xml", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        test.app.inner.profile_prefs = crate::profile_prefs::ProfilePrefs::load_from(file.clone());
+        test.app.inner.modified_profiles = None;
+        test.app.inner.profile_picker_open = true;
+        test.app
+            .inner
+            .profile_prefs
+            .set_filter(ProfileFilter::Modified);
+        test.app.inner.profile_picker_list_query = None;
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        assert!(test.shows("Not searched yet — press Ctrl+R to look for modified profiles."));
+
+        test.app.inner.rescan();
+        test.wait(|app| app.modified_profiles.is_some() && !app.scan_in_progress);
+        test.wait(|app| {
+            let entries = &app.profile_picker_list.entries;
+            entries
+                .iter()
+                .any(|entry| entry.name == "_MY_CUSTOM_PROFILE")
+        });
+        assert!(test.shows("_MY_CUSTOM_PROFILE"));
+        assert!(test.shows("● Modified"));
+        // The filters do not cover each other and stay in the window.
+        let right = |text: &str| {
+            let found = test.texts.iter().find(|(shown, _)| shown == text);
+            found.expect("filter").1
+        };
+        assert!(right("○ Installed").right() < right("● Modified").left());
+        assert!(right("● Modified").right() < 1400.0);
+        std::fs::remove_file(&file).expect("saved filter");
     }
 
     /// Regression: selecting a setting moved its value to the right and down.

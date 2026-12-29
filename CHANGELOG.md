@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Modified profiles:** the profile list has a "Modified" filter for your own profiles and those with changed settings or added applications.
+
+### Changed
+
+- **Order of the profile list:** "All profiles" starts with favorites, installed games and modified profiles. The other profiles follow in alphabetical order.
+
 ## 0.1.11 - 2026-12-29
 
 ### Changed

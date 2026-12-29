@@ -19,8 +19,8 @@ NVIDIA App and the control panel do not show.
 ## Features
 
 - **Profiles:** open, create, delete and reset driver profiles, and choose the programs they apply to.
-  Profiles can be marked as favorites, or filtered to installed games from Steam, Epic, GOG, Xbox, EA,
-  Ubisoft and Battle.net, and others that Windows has recognized as games.
+  Profiles can be marked as favorites, or filtered to modified ones and to installed games from
+  Steam, Epic, GOG, Xbox, EA, Ubisoft and Battle.net, and others that Windows has recognized as games.
 - **Settings:** "Common Settings" lists the ones that are needed most, "All Settings" every known one, about 950.
   Search covers names, groups and hex or decimal IDs. Icons show whether a value is set by you, by the
   global profile or by NVIDIA.

@@ -3067,8 +3067,13 @@ impl OriginalInspectorApp {
             .unwrap_or(true);
         // Upstream drives the leading icon and the row's text color off the
         // setting's state, not off name heuristics.
-        let row_state = row_state_of(state.as_ref());
-        let user_value = modified || row_state == RowState::UserDefined;
+        // A staged change already looks like a value of the user.
+        let row_state = if modified {
+            RowState::UserDefined
+        } else {
+            row_state_of(state.as_ref())
+        };
+        let user_value = row_state == RowState::UserDefined;
 
         let density = self.density();
         let row_font = density.row_font();
@@ -3107,13 +3112,13 @@ impl OriginalInspectorApp {
         // predefined value, person for a user value, globe for an inherited one,
         // dim gear when the setting is not assigned in this profile.
         let icon_rect = Rect::from_center_size(Pos2::new(x + 9.0, cy), Vec2::splat(18.0));
-        let (icon, color): (Icon, _) = match row_state {
+        let (icon, state_color): (Icon, _) = match row_state {
             RowState::UserDefined => (icons::person, theme.text_strong),
             RowState::Nvidia => (icons::chip, theme.green),
-            RowState::Global => (icons::globe, GLOBAL_PROFILE_BLUE),
+            RowState::Global => (icons::globe, theme.blue),
             RowState::NotAssigned => (icons::gear, theme.text_dim),
         };
-        icon(ui.painter(), shrink_rect(icon_rect, 0.5), color);
+        icon(ui.painter(), shrink_rect(icon_rect, 0.5), state_color);
         ui.interact(icon_rect, Id::unique(("row-state", id)), Sense::hover())
             .on_hover_text(row_state.tooltip());
         x += 26.0;
@@ -3153,18 +3158,16 @@ impl OriginalInspectorApp {
         } else {
             FontId::new(row_font, egui::FontFamily::Proportional)
         };
-        // StateToColorConverter: user values read at full contrast, everything
-        // else at the secondary text color, also when selected: the background shows
-        // the selection. Undocumented ids stay green so they
-        // remain easy to spot in the "All Settings" view.
+        // The name has the color of the icon, like upstream, also when selected: the
+        // background shows the selection. Value and number (StateToColorConverter) only
+        // set the user's values apart.
         let name_color = if unsupported {
             theme.text_dim
-        } else if unknown_setting {
-            theme.green
-        } else if user_value {
-            theme.text_strong
-        } else {
+        } else if row_state == RowState::NotAssigned {
+            // Brighter than the icon, because most settings are not assigned.
             theme.text
+        } else {
+            state_color
         };
         // Value column. Unset settings fall back to the driver default so the
         // list always shows meaningful values like the original.
@@ -7408,6 +7411,48 @@ mod ui_tests {
             assert_ne!(plain.0, changed.0);
             assert_ne!(plain.1, changed.1);
         }
+    }
+
+    /// Regression: only the small icon showed where a value comes from.
+    #[test]
+    fn setting_names_have_the_color_of_their_state() {
+        const VERTICAL_SYNC: u32 = 0x00A8_79CF;
+        let name_color = |test: &mut WindowTest| {
+            test.frame(Vec::new());
+            test.frame(Vec::new());
+            let mut looks = test.looks.iter();
+            looks
+                .find(|(text, ..)| text == "Vertical Sync")
+                .expect("row")
+                .2
+        };
+        let mut test = WindowTest::open("Starfield");
+        test.app.inner.search = "vertical sync".into();
+        let theme = test.app.theme();
+        assert_eq!(name_color(&mut test), theme.text, "not assigned");
+        let place = |test: &mut WindowTest, location| {
+            let value = SettingValue::Dword(0x6092_5292);
+            let state = crate::model::SettingState {
+                id: VERTICAL_SYNC,
+                driver_name: "Vertical Sync".into(),
+                setting_type: SettingType::Dword,
+                location,
+                current_is_predefined: true,
+                predefined_valid: true,
+                predefined_value: value.clone(),
+                current_value: value,
+            };
+            let profile = test.app.inner.profile.as_mut().expect("profile");
+            profile.settings.insert(VERTICAL_SYNC, state);
+        };
+        place(&mut test, crate::model::SettingLocation::CurrentProfile);
+        assert_eq!(name_color(&mut test), theme.green, "from NVIDIA");
+        place(&mut test, crate::model::SettingLocation::GlobalProfile);
+        assert_eq!(name_color(&mut test), theme.blue, "from the global profile");
+        test.app
+            .inner
+            .stage_value(VERTICAL_SYNC, SettingValue::Dword(0x0841_6747));
+        assert_eq!(name_color(&mut test), theme.text_strong, "changed");
     }
 
     #[test]

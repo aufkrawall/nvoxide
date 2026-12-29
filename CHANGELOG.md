@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **Selected setting:** the highlighted line is slightly taller, without moving the lines around it.
+
 ### Fixed
 
+- **Selecting a setting:** its value no longer jumps to the right and down, and is vertically centered in its field.
 - **Tearing:** small windows, and windows that were hidden or covered, no longer show parts of two pictures now and then.
 
 ## 0.1.10 - 2026-12-29

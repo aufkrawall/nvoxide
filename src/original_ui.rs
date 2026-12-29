@@ -3058,7 +3058,8 @@ impl OriginalInspectorApp {
         let rect = outer.shrink2(Vec2::new(0.0, 2.0));
         let hovered = hovers(ui, rect);
         if selected {
-            ui.painter().rect_filled(rect, 6.0, theme.panel_bg);
+            // The whole height, so it stands out without moving the rows below.
+            ui.painter().rect_filled(outer, 6.0, theme.panel_bg);
         } else if hovered {
             ui.painter().rect_filled(rect, 6.0, theme.row_hover);
         }
@@ -3164,8 +3165,8 @@ impl OriginalInspectorApp {
         let value_x = layout.value_x;
         let value_right = layout.value_right;
         let value_rect = Rect::from_min_max(
-            Pos2::new(value_x, rect.top() + 1.0),
-            Pos2::new(value_right.max(value_x + 60.0), rect.bottom() - 1.0),
+            Pos2::new(value_x, rect.top()),
+            Pos2::new(value_right.max(value_x + 60.0), rect.bottom()),
         );
 
         // Thin separator lines marking the three columns. Resize affordance
@@ -3216,11 +3217,14 @@ impl OriginalInspectorApp {
             - baseline_offset(ui.painter(), &hex_font);
 
         if selected {
+            // The field reaches out to the left, so that its text stays where it was.
+            let mut field_rect = value_rect;
+            field_rect.min.x -= f32::from(VALUE_PADDING);
             self.value_editor_widget(
                 ui,
                 id,
                 ty,
-                value_rect,
+                field_rect,
                 &candidates,
                 &display_value,
                 &display_key,
@@ -3365,13 +3369,13 @@ impl OriginalInspectorApp {
                 .map(|option| option.display_text.clone())
                 .unwrap_or(fallback);
             ui.painter().text(
-                Pos2::new(rect.left() + 10.0, rect.center().y),
+                Pos2::new(rect.left() + f32::from(VALUE_PADDING), rect.center().y),
                 Align2::LEFT_CENTER,
                 truncate_to_width(
                     &ui.painter_at(rect),
                     &canonical,
                     FontId::new(row_font, egui::FontFamily::Proportional),
-                    rect.width() - 20.0,
+                    rect.width() - 2.0 * f32::from(VALUE_PADDING),
                 ),
                 FontId::new(row_font, egui::FontFamily::Proportional),
                 theme.text_dim,
@@ -3435,8 +3439,8 @@ impl OriginalInspectorApp {
                     .font(font)
                     .text_color(text_color)
                     .frame(Frame::NONE.inner_margin(Margin {
-                        left: 10,
-                        right: 6,
+                        left: VALUE_PADDING,
+                        right: VALUE_PADDING,
                         top: 0,
                         bottom: 0,
                     }))
@@ -3447,7 +3451,7 @@ impl OriginalInspectorApp {
                 // `Ui::place` positions the field manually; `scope_builder`
                 // would advance the list cursor by the field's height and make
                 // the selected row overlap the row below it.
-                ui.place(text_rect, edit)
+                ui.place(text_rect, low_text_edit(edit))
             };
             let typed = buffer.clone();
 
@@ -3609,8 +3613,8 @@ impl OriginalInspectorApp {
                         FontId::new(row_font, egui::FontFamily::Proportional)
                     })
                     .frame(Frame::NONE.inner_margin(Margin {
-                        left: 8,
-                        right: 8,
+                        left: VALUE_PADDING,
+                        right: VALUE_PADDING,
                         top: 0,
                         bottom: 0,
                     }))
@@ -3618,7 +3622,7 @@ impl OriginalInspectorApp {
                     .min_size(Vec2::new(0.0, rect.height()))
                     .align(Align2::LEFT_CENTER)
                     .desired_width(rect.width() - 16.0);
-                ui.place(rect, edit)
+                ui.place(rect, low_text_edit(edit))
             };
             // Clicking back into the field restarts the edit: the baseline
             // becomes whatever the buffer holds now, so leaving it untouched
@@ -4189,6 +4193,18 @@ fn baseline_offset(painter: &egui::Painter, font: &FontId) -> f32 {
 
 /// Space between a column divider and the text that follows it.
 const COLUMN_PADDING: f32 = 12.0;
+
+/// Space between the left end of the field for a value and its text.
+const VALUE_PADDING: i8 = 8;
+
+/// A text field in a row of the list. The height that the style asks for is more than
+/// the row has, which pushes the text below the middle.
+fn low_text_edit(edit: egui::TextEdit<'_>) -> impl egui::Widget {
+    |ui: &mut Ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.add(edit)
+    }
+}
 
 /// Description pane height (fits three lines) and the extra space above it.
 const DESCRIPTION_HEIGHT: f32 = 100.0;
@@ -6285,9 +6301,9 @@ mod ui_tests {
         assert_eq!(Density::Modern.header_height(), 30.0);
         assert_eq!(Density::Compact.header_height(), 24.0);
         for density in [Density::Modern, Density::Compact] {
-            // The inline editor is 6 points lower than its row and must still
+            // The inline editor is 4 points lower than its row and must still
             // hold one line of Segoe UI (line height 1.33 em).
-            assert!(density.row_height() - 6.0 >= density.row_font() * 1.33);
+            assert!(density.row_height() - 4.0 >= density.row_font() * 1.33);
         }
         assert!(Density::Compact.row_font() < Density::Modern.row_font());
         assert!(Density::Compact.toolbar_height() < Density::Modern.toolbar_height());
@@ -7343,6 +7359,41 @@ mod ui_tests {
         for (plain, changed) in plain.iter().zip(&changed) {
             assert_ne!(plain.0, changed.0);
             assert_ne!(plain.1, changed.1);
+        }
+    }
+
+    /// Regression: selecting a setting moved its value to the right and down.
+    #[test]
+    fn selecting_a_setting_does_not_move_its_value() {
+        const VERTICAL_SYNC: u32 = 0x00A8_79CF;
+        let mut test = WindowTest::open("Starfield");
+        test.app.inner.search = "vertical sync".into();
+        for density in ["Modern", "Compact"] {
+            test.app.inner.settings.display_density = density.into();
+            let parsed = test.app.density();
+            apply_upstream_theme(test.ctx.clone(), "DarkTheme.xaml", parsed);
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                test.ctx.set_pixels_per_point(scale);
+                let mut value = |selected: bool| {
+                    test.app.inner.selected_setting_id = selected.then_some(VERTICAL_SYNC);
+                    for _ in 0..3 {
+                        test.frame(Vec::new());
+                    }
+                    let mut texts = test.texts.iter();
+                    texts
+                        .find(|(text, _)| text == "Vertical Sync")
+                        .expect("row");
+                    texts.next().expect("value").clone()
+                };
+                let (plain, selected) = (value(false), value(true));
+                assert_eq!(plain.0, selected.0);
+                let moved = selected.1.min - plain.1.min;
+                // Text is put on whole pixels.
+                assert!(
+                    moved.x.abs() < 0.1 && moved.y.abs() <= 0.51 / scale,
+                    "{density} at {scale}: {moved:?}"
+                );
+            }
         }
     }
 

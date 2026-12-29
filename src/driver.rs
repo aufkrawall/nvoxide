@@ -619,8 +619,15 @@ mod tests {
         let (woken_tx, woken) = mpsc::channel();
         ctx.set_request_repaint_callback(move |_| woken_tx.send(()).unwrap_or_default());
         driver.send(DriverCommand::RefreshProfiles);
-        woken.recv().expect("the event requests a frame");
-        assert!(matches!(driver.try_recv(), Some(DriverEvent::Profiles(_))));
+        // The worker looks for the window after it has sent an event, so the first one can
+        // still request a frame here. Without that frame, egui ignores further requests.
+        let mut event = None;
+        while event.is_none() {
+            woken.recv().expect("the event requests a frame");
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| event = driver.try_recv());
+            output.textures_delta.clear();
+        }
+        assert!(matches!(event, Some(DriverEvent::Profiles(_))), "{event:?}");
     }
 
     /// Regression: the retry only listed the profiles, without version and settings.

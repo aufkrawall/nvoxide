@@ -5107,7 +5107,8 @@ fn toolbar_button_with_font(
         );
     }
     let color = if !enabled {
-        theme.text_dim
+        // `text_dim` alone is hardly darker than the text of the other buttons.
+        theme.text_dim.gamma_multiply(0.55)
     } else if hovered || font.family != egui::FontFamily::Proportional {
         theme.text_strong
     } else {
@@ -7681,6 +7682,33 @@ mod ui_tests {
         test.app.inner.stage_value(CHANGED, SettingValue::Dword(7));
         test.frame(Vec::new());
         assert!(arrow(&test).is_some());
+    }
+
+    /// Regression: "Discard" had almost the same color with and without changes.
+    #[test]
+    fn unavailable_toolbar_buttons_are_clearly_dimmer() {
+        let mut test = WindowTest::open("Starfield");
+        for theme in OriginalInspectorApp::THEME_ORDER {
+            test.app.inner.settings.theme = theme.into();
+            let background = test.app.theme().toolbar_bg;
+            // Difference to the background, as it is seen.
+            let contrast = |test: &mut WindowTest| {
+                test.frame(Vec::new());
+                let label = test.looks.iter().find(|(text, ..)| text == "Discard");
+                let seen = background.blend(label.expect("button").2);
+                (i32::from(seen.g()) - i32::from(background.g())).abs()
+            };
+            let unavailable = contrast(&mut test);
+            test.app
+                .inner
+                .stage_value(0x1095_DEF8, SettingValue::Dword(7));
+            let available = contrast(&mut test);
+            test.app.inner.edits.settings.clear();
+            assert!(
+                unavailable * 2 < available && unavailable > 30,
+                "{theme}: {unavailable} and {available}"
+            );
+        }
     }
 
     #[test]

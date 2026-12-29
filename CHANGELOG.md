@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- **Unavailable buttons of the toolbar:** they are clearly dimmer than the others. "Discard" looked almost the same with and without changes.
 - **Menus of the toolbar:** "Defaults", "Export" and "Import" are only as wide as their text. The other menus are no longer wider than intended either.
 
 ## 0.1.12 - 2026-12-29

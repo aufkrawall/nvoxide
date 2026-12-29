@@ -827,7 +827,7 @@ impl OriginalInspectorApp {
         let theme_rect =
             Rect::from_min_size(Pos2::new(x, rect.center().y - 16.0), Vec2::splat(side_btn));
 
-        if window_button(ui, min_rect, &theme).clicked() {
+        if window_control(ui, min_rect, titlebar_tint(&theme, 0.16)).clicked {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
@@ -837,7 +837,7 @@ impl OriginalInspectorApp {
             theme.titlebar_text,
         );
 
-        if window_button(ui, max_rect, &theme).clicked() {
+        if window_control(ui, max_rect, titlebar_tint(&theme, 0.16)).clicked {
             self.toggle_maximized(ui);
         }
         let max_painter = &ui.painter_at(max_rect);
@@ -848,11 +848,12 @@ impl OriginalInspectorApp {
             icons::maximize(max_painter, max_glyph, theme.titlebar_text);
         }
 
-        let close_hovered = hovers(ui, window_button_hit_rect(ui, close_rect));
-        if window_button_close(ui, close_rect, &theme).clicked() {
+        // Red like in other windows, because it ends the program.
+        let close = window_control(ui, close_rect, theme.close_hover);
+        if close.clicked {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        let close_color = if close_hovered {
+        let close_color = if close.lit {
             Color32::WHITE
         } else {
             theme.titlebar_text
@@ -5115,29 +5116,36 @@ fn screen_edge_hit_rect(ui: &Ui, rect: Rect, bar: Rect) -> Rect {
     hit
 }
 
-fn window_button(ui: &mut Ui, rect: Rect, theme: &NpiTheme) -> egui::Response {
-    window_control(ui, rect, titlebar_tint(theme, 0.16))
+struct WindowControl {
+    clicked: bool,
+    lit: bool,
 }
 
-/// Close button with a red hover fill, matching the Windows convention for the
-/// destructive window target.
-fn window_button_close(ui: &mut Ui, rect: Rect, theme: &NpiTheme) -> egui::Response {
-    window_control(ui, rect, theme.close_hover)
-}
-
-fn window_control(ui: &mut Ui, rect: Rect, hover_fill: Color32) -> egui::Response {
+/// Minimize, maximize or close. Like in other windows, only the places of the press and
+/// the release count: egui sees no click if the pointer moved or was held for long.
+fn window_control(ui: &mut Ui, rect: Rect, hover_fill: Color32) -> WindowControl {
     let hit = window_button_hit_rect(ui, rect);
+    let id = Id::unique(("win-btn", rect.left() as i32));
+    // Without a sense for drags, the title bar below would move the window.
     let resp = ui
-        .interact(
-            hit,
-            Id::unique(("win-btn", rect.left() as i32)),
-            Sense::click(),
-        )
+        .interact(hit, id, Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::Default);
-    if hovers(ui, hit) {
+    let held = resp.is_pointer_button_down_on();
+    let was_held = ui.data_mut(|data| {
+        let was_held = data.get_temp(id).unwrap_or(false);
+        data.insert_temp(id, held);
+        was_held
+    });
+    let over = ui.rect_contains_pointer(hit);
+    let released = ui.input(|input| input.pointer.primary_released());
+    let lit = (held && over) || hovers(ui, hit);
+    if lit {
         ui.painter().rect_filled(rect, 0.0, hover_fill);
     }
-    resp
+    WindowControl {
+        clicked: resp.clicked() || (was_held && released && over),
+        lit,
+    }
 }
 
 fn separator(ui: &mut Ui, x: f32, y_center: f32, theme: &NpiTheme) {
@@ -7125,6 +7133,8 @@ mod ui_tests {
         looks: Vec<(String, FontId, Color32)>,
         /// Places of the drawings in the green that marks what can be done.
         green: Vec<Rect>,
+        /// What the last frame asked the window to do.
+        commands: Vec<egui::ViewportCommand>,
     }
 
     impl WindowTest {
@@ -7150,6 +7160,7 @@ mod ui_tests {
                 texts: Vec::new(),
                 looks: Vec::new(),
                 green: Vec::new(),
+                commands: Vec::new(),
             };
             test.wait(|app| app.profile.is_some());
             test.app.inner.select_profile(profile.into());
@@ -7174,6 +7185,11 @@ mod ui_tests {
                 app.show_upstream(&ctx, ui);
             });
             output.textures_delta.clear();
+            self.commands = output
+                .viewport_output
+                .remove(&egui::ViewportId::ROOT)
+                .map(|window| window.commands)
+                .unwrap_or_default();
             let green = format!("{:?}", self.app.theme().green);
             self.green = output
                 .shapes
@@ -7394,6 +7410,52 @@ mod ui_tests {
                     "{density} at {scale}: {moved:?}"
                 );
             }
+        }
+    }
+
+    /// Regression: moving the pressed pointer dragged the window and lost the click.
+    #[test]
+    fn window_buttons_work_when_the_pressed_pointer_moves() {
+        use egui::ViewportCommand::{Close, Maximized, Minimized, StartDrag};
+        let moved = |pos| egui::Event::PointerMoved(pos);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Presses, moves and releases; returns what the window was asked to do.
+        let mut test = WindowTest::open("Starfield");
+        let mut gesture = |from: Pos2, path: &[Pos2], frames: usize| {
+            let mut commands = Vec::new();
+            let to = *path.last().expect("end");
+            let mut events = vec![vec![moved(from)], vec![button(from, true)]];
+            events.extend(path.iter().map(|pos| vec![moved(*pos)]));
+            events.extend(vec![Vec::new(); frames]);
+            events.push(vec![button(to, false)]);
+            events.push(Vec::new());
+            for events in events {
+                test.frame(events);
+                commands.append(&mut test.commands);
+            }
+            commands
+        };
+        for (x, command) in [
+            (1377.0, Close),
+            (1331.0, Maximized(true)),
+            (1285.0, Minimized(true)),
+        ] {
+            let from = Pos2::new(x, 20.0);
+            let near = Pos2::new(x + 12.0, 40.0);
+            let below = Pos2::new(x, 300.0);
+            let done = [command];
+            assert_eq!(gesture(from, &[from], 0), done, "click");
+            assert_eq!(gesture(from, &[from], 20), done, "held for long");
+            assert_eq!(gesture(from, &[near], 0), done, "moved");
+            assert_eq!(gesture(from, &[below, near], 0), done, "came back");
+            assert_eq!(gesture(from, &[below], 0), [], "released elsewhere");
+            let bar = Pos2::new(250.0, 20.0);
+            assert_eq!(gesture(bar, &[from], 0), [StartDrag], "pressed elsewhere");
         }
     }
 

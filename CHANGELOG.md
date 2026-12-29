@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- **Minimize, maximize and close:** moving the mouse while one of these buttons is pressed no longer moves the window. The button works if the mouse is still on it when you release.
 - **Selecting a setting:** its value no longer jumps to the right and down, and is vertically centered in its field.
 - **Tearing:** small windows, and windows that were hidden or covered, no longer show parts of two pictures now and then.
 

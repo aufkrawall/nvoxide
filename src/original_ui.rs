@@ -514,6 +514,9 @@ fn waiting_indicator(ui: &mut Ui, color: Color32) {
     ui.ctx().request_repaint_after(FRAME_TIME);
 }
 
+/// The button stays gray after "Apply Changes", so it says where applied changes are undone.
+const RESET_TOOLTIP: &str = "Reset — discard changes that are not applied yet.\n\nTo undo applied changes, use the arrow of the selected setting, or “Defaults” for the whole profile.";
+
 /// The same in every theme, because the title bar with its globe is always dark.
 const GLOBAL_PROFILE_BLUE: Color32 = Color32::from_rgb(0x3F, 0xA3, 0xF5);
 
@@ -1553,7 +1556,7 @@ impl OriginalInspectorApp {
             ui,
             icons::undo,
             "Reset",
-            "Reset — discard staged changes",
+            RESET_TOOLTIP,
             can_reset,
             x,
             y_center,
@@ -5052,7 +5055,9 @@ fn toolbar_button_with_font(
     if enabled || tooltip.is_empty() {
         resp.on_hover_text(tooltip.to_owned())
     } else {
-        resp.on_hover_text(format!("{tooltip} (unavailable)"))
+        // Said about the button itself, not about what the tooltip explains below.
+        let (title, rest) = tooltip.split_at(tooltip.find('\n').unwrap_or(tooltip.len()));
+        resp.on_hover_text(format!("{title} (unavailable){rest}"))
     }
 }
 

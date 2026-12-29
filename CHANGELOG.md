@@ -10,6 +10,7 @@
 
 - **Order of the profile list:** "All profiles" starts with favorites, installed games and modified profiles. The other profiles follow in alphabetical order.
 - **Setting names:** they have the same color as the icon in front of them, like in the original: green for values from NVIDIA, blue for values from the global profile. Changes that are not applied yet also show the icon for your own values.
+- **"Reset" button:** its tooltip explains that it only discards changes that are not applied yet, and how to undo applied ones.
 
 ## 0.1.11 - 2026-12-29
 

@@ -536,6 +536,8 @@ pub struct OriginalInspectorApp {
     /// field regaining focus) — never per frame, or click-away would compare
     /// against the text being typed and silently discard it.
     free_edit_original: Option<(u32, String)>,
+    /// The selected setting that the list has scrolled to, if that was necessary.
+    revealed_setting: Option<u32>,
 }
 
 impl OriginalInspectorApp {
@@ -595,6 +597,7 @@ impl OriginalInspectorApp {
             inner,
             known_settings_cache: (None, String::new()),
             free_edit_original: None,
+            revealed_setting: None,
         }
     }
 
@@ -680,9 +683,13 @@ impl OriginalInspectorApp {
                     ui.visuals_mut().disabled_alpha = 1.0;
                     ui.disable();
                 }
-                self.settings_area(ui, description.is_some());
-                if let Some(description) = description {
-                    self.description_pane(ui, description);
+                let description = description.map(|text| {
+                    let height = self.description_height(ui, &text);
+                    (text, height)
+                });
+                self.settings_area(ui, description.as_ref().map(|(_, height)| *height));
+                if let Some((text, height)) = description {
+                    self.description_pane(ui, text, height);
                 }
                 if outgoing {
                     self.inner.swap_outgoing();
@@ -2645,7 +2652,7 @@ impl OriginalInspectorApp {
         (!text.trim().is_empty()).then_some(text)
     }
 
-    fn settings_area(&mut self, ui: &mut Ui, has_description: bool) {
+    fn settings_area(&mut self, ui: &mut Ui, description_height: Option<f32>) {
         let theme = self.theme();
         // Maximized, there is no resize strip to stay clear of, and the bar can be
         // grabbed at the very edge of the screen.
@@ -2757,15 +2764,24 @@ impl OriginalInspectorApp {
         // spacing. The footer already took its strip.
         let header_h = density.header_height();
         let gap = ui.spacing().item_spacing.y;
-        let description_h = if has_description {
-            DESCRIPTION_GAP + self.description_height() + gap * 2.0
-        } else {
-            0.0
-        };
+        let description_h =
+            description_height.map_or(0.0, |height| DESCRIPTION_GAP + height + gap * 2.0);
         let list_height = (ui.available_height() - header_h - gap - description_h).max(120.0);
         let mut toggled_group: Option<(String, bool)> = None;
 
         self.column_header(ui, header_h);
+
+        // The box below can cover a row that was just selected, because its height depends on
+        // the setting.
+        let selected = self.inner.selected_setting_id;
+        let revealed = (selected != self.revealed_setting)
+            .then(|| {
+                entries
+                    .iter()
+                    .position(|entry| matches!(entry, ListEntry::Row(id) if Some(*id) == selected))
+            })
+            .flatten();
+        self.revealed_setting = selected;
 
         // Keyboard navigation asked for the selected row to be revealed.
         let scroll_offset = if self.inner.scroll_to_selected {
@@ -2801,6 +2817,15 @@ impl OriginalInspectorApp {
                 // Rows carry their own padding, so no extra layout spacing.
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let width = ui.available_width();
+                if let Some(index) = revealed {
+                    let top = ui.min_rect().top() + offsets[index];
+                    let row = Rect::from_min_size(
+                        Pos2::new(ui.min_rect().left(), top),
+                        Vec2::new(1.0, density.row_height()),
+                    );
+                    // Does nothing if the row is visible.
+                    ui.scroll_to_rect_animation(row, None, egui::style::ScrollAnimation::none());
+                }
                 if entries.is_empty() {
                     ui.add_space(12.0);
                     let hint = if !self.inner.search.trim().is_empty()
@@ -3741,23 +3766,29 @@ impl OriginalInspectorApp {
     // Description panel
     // ------------------------------------------------------------------
 
-    fn description_height(&self) -> f32 {
+    /// As high as the text needs in this window, up to a limit. Longer texts can be scrolled.
+    fn description_height(&self, ui: &Ui, text: &str) -> f32 {
         if self.inner.profile_prefs.description_collapsed() {
-            DESCRIPTION_HEADER
-        } else {
-            DESCRIPTION_HEIGHT
+            return DESCRIPTION_HEADER;
         }
+        let width = ui.available_width() - 2.0 * (DESCRIPTION_MARGIN + DESCRIPTION_PADDING);
+        let font = TextStyle::Body.resolve(ui.style());
+        let text = ui
+            .painter()
+            .layout(text.to_owned(), font, Color32::PLACEHOLDER, width);
+        let height = DESCRIPTION_HEADER + 1.0 + text.size().y.ceil() + DESCRIPTION_BOTTOM;
+        height.min(DESCRIPTION_MAX_HEIGHT)
     }
 
-    fn description_pane(&mut self, ui: &mut Ui, text: String) {
+    fn description_pane(&mut self, ui: &mut Ui, text: String, height: f32) {
         let theme = self.theme();
         let collapsed = self.inner.profile_prefs.description_collapsed();
         ui.add_space(DESCRIPTION_GAP);
         let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width() - 24.0, self.description_height()),
+            Vec2::new(ui.available_width() - 2.0 * DESCRIPTION_MARGIN, height),
             Sense::hover(),
         );
-        let rect = rect.translate(Vec2::new(12.0, 0.0));
+        let rect = rect.translate(Vec2::new(DESCRIPTION_MARGIN, 0.0));
         let painter = &ui.painter_at(rect.expand(2.0));
         painter.rect_filled(rect, 8.0, theme.panel_bg);
 
@@ -3771,8 +3802,11 @@ impl OriginalInspectorApp {
             return;
         }
         let body_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 16.0, header.bottom() + 1.0),
-            Pos2::new(rect.right() - 16.0, rect.bottom() - 10.0),
+            Pos2::new(rect.left() + DESCRIPTION_PADDING, header.bottom() + 1.0),
+            Pos2::new(
+                rect.right() - DESCRIPTION_PADDING,
+                rect.bottom() - DESCRIPTION_BOTTOM,
+            ),
         );
         // Manual layout: a child Ui keeps the description out of the parent's
         // cursor, so the footer stays where the panel put it.
@@ -4254,11 +4288,16 @@ fn low_text_edit(edit: egui::TextEdit<'_>) -> impl egui::Widget {
     }
 }
 
-/// Description pane height (fits three lines) and the extra space above it.
-const DESCRIPTION_HEIGHT: f32 = 100.0;
+/// Greatest height of the description box, which fits three lines.
+const DESCRIPTION_MAX_HEIGHT: f32 = 100.0;
 /// What stays visible when the box is collapsed.
 const DESCRIPTION_HEADER: f32 = 29.0;
+/// Extra space above the box.
 const DESCRIPTION_GAP: f32 = 2.0;
+/// Space left and right of the box, and inside it around the text.
+const DESCRIPTION_MARGIN: f32 = 12.0;
+const DESCRIPTION_PADDING: f32 = 16.0;
+const DESCRIPTION_BOTTOM: f32 = 10.0;
 
 /// Size of the draggable window corners. Bigger than the edge strip so the
 /// bottom-right grip is comfortable to hit.
@@ -7704,6 +7743,83 @@ mod ui_tests {
             })
         ));
         assert!(test.app.inner.value_menu.is_none());
+    }
+
+    /// Regression: the box always had room for three lines.
+    #[test]
+    fn the_description_box_is_as_high_as_its_text() {
+        let mut test = WindowTest::open("Starfield");
+        test.app.inner.group_filter = VIEW_ALL.into();
+        test.frame(Vec::new());
+        let (mut heights, mut limited) = (Vec::new(), 0);
+        for id in test.app.inner.layout_visible_ids() {
+            test.app.inner.selected_setting_id = Some(id);
+            let Some(text) = test.app.selected_description() else {
+                continue;
+            };
+            test.frame(Vec::new());
+            test.frame(Vec::new());
+            let place = |wanted: &str| {
+                let mut texts = test.texts.iter().rev();
+                texts.find(|(shown, _)| shown == wanted).map(|text| text.1)
+            };
+            let title = place("DESCRIPTION").expect("title");
+            let text = place(&text).expect("text");
+            // The footer is 42 points high.
+            let below = 920.0 - 42.0 - text.bottom();
+            if text.height() > DESCRIPTION_MAX_HEIGHT - 40.0 {
+                limited += 1;
+            } else {
+                assert!((8.0..24.0).contains(&below), "0x{id:08X}: {below}");
+            }
+            heights.push((920.0 - title.top()).round() as i32);
+        }
+        heights.sort_unstable();
+        heights.dedup();
+        println!("heights {heights:?}, {limited} at the limit");
+        assert!(heights.len() > 1);
+    }
+
+    /// The box can grow with the next setting, which must not hide the row that was clicked.
+    #[test]
+    fn a_selected_row_is_not_covered_by_its_description() {
+        let mut test = WindowTest::open("Starfield");
+        test.app.inner.group_filter = VIEW_ALL.into();
+        test.frame(Vec::new());
+        // Rows right above the footer that have a description.
+        let names: Vec<(u32, String)> = {
+            let ids = test.app.inner.layout_visible_ids();
+            let service = &mut test.app.inner.profile_meta_service;
+            ids.into_iter()
+                .map(|id| (id, service.snapshot(id)))
+                .filter(|(_, meta)| !meta.description.trim().is_empty())
+                .map(|(id, meta)| (id, display_name_for(meta.as_ref(), false)))
+                .collect()
+        };
+        let mut lowest: Option<(u32, String, Rect)> = None;
+        for (shown, rect) in &test.texts {
+            let named = names.iter().find(|(_, name)| name == shown);
+            if let Some((id, name)) = named
+                && rect.bottom() < 870.0
+                && lowest
+                    .as_ref()
+                    .is_none_or(|(.., low)| low.top() < rect.top())
+            {
+                lowest = Some((*id, name.clone(), *rect));
+            }
+        }
+        let (id, name, rect) = lowest.expect("row with a description");
+        assert!(rect.top() > 780.0, "{name} is not where the box will be");
+        test.click_at(rect.center());
+        for _ in 0..3 {
+            test.frame(Vec::new());
+        }
+        assert_eq!(test.app.inner.selected_setting_id, Some(id));
+        let place = |wanted: &str| {
+            let text = test.texts.iter().find(|(shown, _)| shown == wanted);
+            text.expect("shown").1
+        };
+        assert!(place(&name).bottom() < place("DESCRIPTION").top());
     }
 
     /// Regression: the entries reached far beyond their text, up to 600 points.

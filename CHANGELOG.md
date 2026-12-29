@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **Description box:** it is only as high as its text, up to three lines as before. A setting that you select at the bottom of the list stays visible above it.
 - **"Discard" button:** it was called "Reset", which sounded like going back to the defaults. It still discards the changes that are not applied yet.
 - **"Defaults" menu:** its entries say that they reset one or all profiles to NVIDIA's defaults, and the question before it names the profile.
 

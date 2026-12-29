@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Tearing:** small windows, and windows that were hidden or covered, no longer show parts of two pictures now and then.
+
 ## 0.1.10 - 2026-12-29
 
 ### Fixed

@@ -74,7 +74,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -509,7 +509,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 [[package]]
 name = "ecolor"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "bytemuck",
  "emath",
@@ -519,7 +519,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -556,7 +556,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "accesskit",
  "ahash",
@@ -577,7 +577,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -596,7 +596,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -620,7 +620,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "bytemuck",
  "egui",
@@ -633,7 +633,7 @@ dependencies = [
 [[package]]
 name = "egui_software"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "ecolor",
  "emath",
@@ -649,7 +649,7 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 [[package]]
 name = "emath"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "bytemuck",
  "serde",
@@ -669,7 +669,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -695,7 +695,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.38.1"
-source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.13#65c52b1f5a0f8c227b84dff30a2be303df73aea4"
+source = "git+https://github.com/aufkrawall/egui-clearcpu?tag=0.38.1-clearcpu.14#26f345879f0baadca9bae0acfee059d7db0ab69b"
 
 [[package]]
 name = "equivalent"
@@ -710,7 +710,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1906,7 +1906,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2285,7 +2285,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3251,7 +3251,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

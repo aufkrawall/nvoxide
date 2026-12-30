@@ -72,6 +72,9 @@ pub fn system_backdrop_available() -> bool {
     build.is_some_and(|b| b >= 22621) && enabled != Some(0)
 }
 
+/// Selects the material behind the window. The frame must not be extended into the client
+/// area (`DwmExtendFrameIntoClientArea`): the material does not need it, and Windows would
+/// draw its own caption buttons there, visible through the transparent title bar.
 pub fn apply_backdrop(
     window: &egui_winit::winit::window::Window,
     mode: crate::backdrop::Backdrop,
@@ -81,10 +84,8 @@ pub fn apply_backdrop(
     use windows::Win32::{
         Foundation::HWND,
         Graphics::Dwm::{
-            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
-            DwmSetWindowAttribute,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
         },
-        UI::Controls::MARGINS,
     };
     let Ok(handle) = window.window_handle() else {
         return false;
@@ -99,12 +100,6 @@ pub fn apply_backdrop(
         crate::backdrop::Backdrop::Acrylic => 3,
         crate::backdrop::Backdrop::Tabbed => 4,
     };
-    let margins = MARGINS {
-        cxLeftWidth: -1,
-        cxRightWidth: -1,
-        cyTopHeight: -1,
-        cyBottomHeight: -1,
-    };
     let dark = i32::from(dark);
     // SAFETY: the borrowed window keeps HWND live. Both attributes take one 32-bit value.
     unsafe {
@@ -115,7 +110,6 @@ pub fn apply_backdrop(
             4,
         );
         DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const kind).cast(), 4).is_ok()
-            && DwmExtendFrameIntoClientArea(hwnd, &margins).is_ok()
     }
 }
 

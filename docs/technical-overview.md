@@ -63,9 +63,15 @@ sources.
   update channel and import/export preferences via
   upstream-compatible `settings.xml`.
 * Themes: Dark, Midnight, Slate Light, Clean White; Modern/Compact density.
-* Drawn entirely on the CPU, with ClearType text that follows the Windows settings: no
-  GPU, driver or shader compiler is needed to show the window. Built on
-  [egui-clearcpu](https://github.com/aufkrawall/egui-clearcpu).
+* The default CPU renderer and optional Direct3D 12 or Vulkan renderer use
+  [egui-clearcpu](https://github.com/aufkrawall/egui-clearcpu). Text follows Windows
+  ClearType or the horizontal RGB/BGR order reported by Fontconfig on Linux.
+  Opaque panels retain subpixel text, including faded labels. Glyph pixels over a
+  translucent background use grayscale so the compositor can blend them with one alpha.
+* On Windows 11 22H2 and later, `Win11BackdropMode` selects Mica Alt (`Default` or
+  `Tabbed`), Mica (`MainWindow`), Acrylic or an opaque window (`Disabled`). The
+  title bar and toolbar expose the material. Wayland uses premultiplied surfaces and
+  requests compositor blur. `-disableTransparency` forces the opaque path on either platform.
 * `-mock` backend generating a deterministic fake driver state so everything above can
   run without NVIDIA hardware or inside CI (`cargo test` covers it end to end).
 
@@ -91,8 +97,6 @@ Pass `-noElevate` to skip that; those rows are then dimmed and explain themselve
   nothing is ever downloaded or installed. The release check itself is ported
   (`src/updates.rs`): at the start, `curl.exe` from Windows reads the list of releases from
   GitHub, and a newer one is reported in About. It can be switched off there; `-mock` never checks.
-* Window backdrops (Mica/Acrylic): the window is opaque, so they had no visible effect.
-  `Win11BackdropMode` round-trips in `settings.xml`.
 * The startup splash screen. The window opens at once and shows loading progress in the
   settings list; `DisableSplashScreen` round-trips in `settings.xml` without effect.
 * `SettingsFilterMode` is a legacy leftover upstream still serializes but no
@@ -180,7 +184,8 @@ The code layout mirrors the original module structure:
 | `src/single_instance.rs` | `App.xaml.cs` single-instance hand-off |
 | `src/elevation.rs` | the WPF application manifest's `requireAdministrator` |
 | `src/elevated_output.rs` | none; messages of a command that runs as administrator |
-| `src/text_rendering.rs` | new: ClearType settings from Windows/DirectWrite |
+| `src/backdrop.rs` | Native backdrop selection and fallback |
+| `src/text_rendering.rs` | ClearType and Fontconfig text settings |
 | `src/file_assoc.rs` | `Common/Helper/FileAssociationHelper.cs` |
 
 All NVAPI FFI is `unsafe` internally but encapsulated behind safe APIs (`Backend`,

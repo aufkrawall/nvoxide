@@ -27,8 +27,9 @@ NVIDIA App and the control panel do not show.
 - **Compatible with the original:** reads and writes the same `.nip` files, `settings.xml`,
   `CustomSettingNames.xml` and `Reference.xml`, and accepts the same command-line flags.
 - **Single executable:** needs no .NET or other runtime. Available as a setup or as a portable zip.
-- **Drawn by the CPU:** the window does not need working GPU acceleration. Text follows the ClearType settings
-  of Windows.
+- **Rendering** defaults to the CPU. You can also use Direct3D 12 on Windows or Vulkan on Linux.
+- **Windows 11 backdrops** show through the title bar and toolbar. Text on opaque panels
+  follows the Windows ClearType settings, even when the window uses Mica.
 - **Imports:** files are checked completely before anything changes. Files that are handed to an open window are
   only applied after you confirm.
 
@@ -104,11 +105,19 @@ nvoxide.exe [options] [profiles.nip ...]
 | `-createCSN [file]` | Write a CustomSettingNames skeleton from driver ids |
 | `-showOnlyCSN` | Start with a common-only view |
 | `-disableScan` | Skip the startup modified-profiles scan |
-| `-useSoftwareRendering`, `-softwareRendering` | Accepted for compatibility; rendering always happens on the CPU |
-| `-disableTransparency` | Accepted for compatibility |
+| `-useSoftwareRendering`, `-softwareRendering` | Use the CPU renderer (default) |
+| `-useGpuRendering` | Use Direct3D 12 on Windows or Vulkan on Linux |
+| `-disableTransparency` | Make the whole window opaque for this run |
 | `-mock` | Run against the deterministic mock driver (no GPU needed) |
 | `-uninstall` | Remove an installed nvoxide; with `/S` without a window |
 | `-noElevate` | Do not relaunch elevated; legacy "01 - Compatibility" settings cannot be written then |
+
+Right-click the theme button to choose a **Window backdrop** in About.
+If the window started opaque, enabling transparency takes effect on the next launch.
+On Windows 11 22H2 or newer with transparency enabled, `Win11BackdropMode` in
+`settings.xml` defaults to Mica Alt (`Default` or `Tabbed`). Set it to `MainWindow`
+for standard Mica, `Acrylic` for desktop blur or `Disabled` for an opaque window.
+On Wayland, enabled modes use translucency and request blur from the compositor.
 
 ## Building
 

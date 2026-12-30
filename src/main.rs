@@ -292,8 +292,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Window geometry restore (settings.xml, upstream-compatible) for the CPU
-/// renderer.
+/// Restore the upstream window geometry and select a presenter for this run.
 fn build_native_options(
     stored_settings: &settings::UserSettings,
     backdrop: backdrop::Backdrop,
@@ -607,6 +606,14 @@ mod tests {
     fn cli(arguments: &str) -> Cli {
         let arguments: Vec<String> = arguments.split(' ').map(str::to_owned).collect();
         parse_arguments(&arguments)
+    }
+
+    #[test]
+    fn renderer_selection_is_independent_of_transparency() {
+        assert!(!cli("-mock").gpu);
+        let options = cli("-useSoftwareRendering -useGpuRendering -disableTransparency");
+        assert!(options.gpu && options.disable_transparency);
+        assert!(!cli("-useGpuRendering -softwareRendering").gpu);
     }
 
     /// Regression: a command with administrator rights only left its exit code.

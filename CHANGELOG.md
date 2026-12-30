@@ -4,8 +4,9 @@
 
 ### Added
 
-- **Translucent title bar and toolbar:** on Windows 11 22H2 and later they show the system backdrop (Mica, Acrylic or tabbed) that `settings.xml` selects, like the original. Windows' own transparency setting is respected, and `-disableTransparency` now turns the effect off.
+- **Translucent title bar and toolbar:** Windows 11 22H2 and later use Mica Alt by default. Choose Mica, Acrylic or Off in About. Windows' own transparency setting is respected, and `-disableTransparency` turns the effect off for one run.
 - **Drawing with the GPU:** `-useGpuRendering` uses Direct3D 12 on Windows or Vulkan on Linux. The CPU stays the default.
+- **Wayland transparency:** the title bar and toolbar show the compositor background. Both renderers use Fontconfig's horizontal RGB or BGR order for subpixel text on opaque panels.
 
 ### Changed
 

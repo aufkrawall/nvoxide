@@ -40,9 +40,6 @@ impl Backdrop {
     }
 
     pub fn apply(self, window: &Window, dark: bool) -> bool {
-        if self == Self::Opaque {
-            return false;
-        }
         #[cfg(windows)]
         {
             crate::win32::apply_backdrop(window, self, dark)
@@ -55,7 +52,7 @@ impl Backdrop {
                 .window_handle()
                 .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
             if wayland {
-                window.set_blur(true);
+                window.set_blur(self != Self::Opaque);
             }
             wayland
         }
@@ -65,6 +62,13 @@ impl Backdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_settings_use_mica_alt() {
+        let settings = crate::settings::UserSettings::default();
+        let mode = Backdrop::from_setting(&settings.win11_backdrop_mode, false);
+        assert_eq!(mode, Backdrop::Tabbed);
+    }
 
     #[test]
     fn upstream_backdrop_names_and_command_line_override() {

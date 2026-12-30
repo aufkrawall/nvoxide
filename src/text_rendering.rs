@@ -1,9 +1,8 @@
 //! ClearType text parameters for the egui style.
 //!
 //! The egui fork never reads system settings; it only takes plain values. This
-//! module reads them from Windows: whether the user has ClearType enabled, the
-//! sub-pixel order, and DirectWrite's gamma and contrast. Everything falls back
-//! to grayscale text, which is right on any display.
+//! module reads Windows ClearType and DirectWrite parameters or the Linux
+//! Fontconfig stripe order. Unknown layouts fall back to grayscale.
 
 use eframe::egui::epaint::{
     FontColorTransferFunction,
@@ -42,7 +41,26 @@ impl TextRendering {
         options.cleartype_level = self.cleartype_level;
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    pub fn from_system() -> Self {
+        // Applying a theme must not start another process on every style change.
+        static ORDER: std::sync::OnceLock<SubpixelMode> = std::sync::OnceLock::new();
+        let subpixel = *ORDER.get_or_init(|| {
+            std::process::Command::new("fc-match")
+                .args(["-f", "%{rgba}|%{antialias}", "sans-serif"])
+                .output()
+                .ok()
+                .filter(|result| result.status.success())
+                .map(|result| fontconfig_order(&String::from_utf8_lossy(&result.stdout)))
+                .unwrap_or(SubpixelMode::Off)
+        });
+        Self {
+            subpixel,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn from_system() -> Self {
         Self::default()
     }
@@ -66,6 +84,21 @@ impl TextRendering {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn fontconfig_order(pattern: &str) -> SubpixelMode {
+    let Some((order, antialias)) = pattern.trim().split_once('|') else {
+        return SubpixelMode::Off;
+    };
+    if !antialias.is_empty() && !antialias.eq_ignore_ascii_case("true") {
+        return SubpixelMode::Off;
+    }
+    match order {
+        "1" | "rgb" => SubpixelMode::Rgb,
+        "2" | "bgr" => SubpixelMode::Bgr,
+        _ => SubpixelMode::Off,
+    }
+}
+
 /// `DWRITE_PIXEL_GEOMETRY`: 0 = flat, 1 = RGB stripes, 2 = BGR stripes.
 #[cfg(target_os = "windows")]
 fn subpixel_mode(pixel_geometry: i32) -> SubpixelMode {
@@ -79,6 +112,15 @@ fn subpixel_mode(pixel_geometry: i32) -> SubpixelMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fontconfig_requires_horizontal_stripes_and_enabled_antialiasing() {
+        assert_eq!(fontconfig_order("1|True"), SubpixelMode::Rgb);
+        assert_eq!(fontconfig_order("2|"), SubpixelMode::Bgr);
+        for pattern in ["1|False", "|True", "3|True", "4|True", "5|True", ""] {
+            assert_eq!(fontconfig_order(pattern), SubpixelMode::Off);
+        }
+    }
 
     #[test]
     fn default_is_grayscale_and_blends_like_directwrite() {

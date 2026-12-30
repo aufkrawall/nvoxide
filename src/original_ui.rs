@@ -419,8 +419,15 @@ pub(crate) fn apply_upstream_theme(ctx: egui::Context, theme: &str, density: Den
 
     crate::text_rendering::TextRendering::from_system().apply(&mut style.visuals.text_options);
 
-    // egui has one style for each theme of Windows and changes between them by itself, also after
-    // the start. nvoxide has its own themes, so both are the same.
+    // egui also sends the native window a theme command on its first frame.
+    // A SystemDefault command would overwrite the backdrop tint set during creation.
+    #[cfg(windows)]
+    ctx.set_theme(if theme.is_dark() {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
+    // Keep both style slots populated for dialogs and system theme transitions.
     let style = Arc::new(style);
     ctx.set_style_of(egui::Theme::Dark, Arc::clone(&style));
     ctx.set_style_of(egui::Theme::Light, style);
@@ -478,6 +485,18 @@ fn install_fonts(ctx: &egui::Context) {
         family.push("consolas_bold".into());
         family.push("consolas".into());
     }
+    // Keep named styles readable when the Windows faces are unavailable.
+    for (name, fallback) in [
+        ("Bold", egui::FontFamily::Proportional),
+        ("MonoBold", egui::FontFamily::Monospace),
+    ] {
+        let family = egui::FontFamily::Name(name.into());
+        if !fonts.families.contains_key(&family) {
+            fonts
+                .families
+                .insert(family, fonts.families[&fallback].clone());
+        }
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -530,6 +549,8 @@ type Icon = fn(&egui::Painter, Rect, Color32);
 pub struct OriginalInspectorApp {
     inner: InspectorApp,
     backdrop: crate::backdrop::Backdrop,
+    /// Set only when startup negotiated a composited window. An opaque launch
+    /// needs a new window before it can enable a backdrop.
     backdrop_dark: Option<bool>,
     /// (metadata generation the text was built for, the footer chip text).
     known_settings_cache: (Option<u64>, String),
@@ -614,14 +635,22 @@ impl OriginalInspectorApp {
         cc: &eframe::CreationContext<'_>,
         mode: crate::backdrop::Backdrop,
     ) {
+        if mode == crate::backdrop::Backdrop::Opaque {
+            crate::startup_trace::mark("opaque window requested");
+            return;
+        }
         let dark = self.theme().is_dark();
-        if cc.integration_info.transparent_surface
-            && cc
-                .winit_window()
-                .is_some_and(|window| mode.apply(window, dark))
+        if !cc.integration_info.transparent_surface {
+            crate::startup_trace::mark("opaque fallback, no premultiplied surface");
+        } else if cc
+            .winit_window()
+            .is_some_and(|window| mode.apply(window, dark))
         {
             self.backdrop = mode;
             self.backdrop_dark = Some(dark);
+            crate::startup_trace::mark("backdrop active on premultiplied surface");
+        } else {
+            crate::startup_trace::mark("opaque fallback, backdrop unavailable");
         }
     }
 
@@ -647,16 +676,31 @@ impl OriginalInspectorApp {
 }
 
 impl eframe::App for OriginalInspectorApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.backdrop == crate::backdrop::Backdrop::Opaque {
+            self.theme().window_bg.to_normalized_gamma_f32()
+        } else {
+            [0.0; 4]
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let dark = self.theme().is_dark();
-        if self.backdrop_dark.is_some_and(|previous| previous != dark)
+        let mode = crate::backdrop::Backdrop::from_setting(
+            &self.inner.settings.win11_backdrop_mode,
+            false,
+        );
+        if let Some(previous_dark) = self.backdrop_dark
+            && (previous_dark != dark || self.backdrop != mode)
             && let Some(window) = frame.winit_window()
         {
-            if self.backdrop.apply(window, dark) {
+            if mode.apply(window, dark) {
+                self.backdrop = mode;
                 self.backdrop_dark = Some(dark);
             } else {
                 self.backdrop = crate::backdrop::Backdrop::Opaque;
                 self.backdrop_dark = None;
+                crate::startup_trace::mark("opaque fallback after appearance change");
             }
         }
         self.inner.poll_later_starts(ctx);
@@ -5484,7 +5528,7 @@ impl OriginalInspectorApp {
         import_problems_dialog(&mut self.inner, ctx);
         bit_editor_dialog(self, ctx);
         confirmation_dialogs(&mut self.inner, ctx);
-        about_dialog(&mut self.inner, ctx);
+        about_dialog(&mut self.inner, ctx, self.backdrop_dark.is_some());
     }
 }
 
@@ -6193,7 +6237,37 @@ fn without_scheme(url: &str) -> &str {
     url.trim_start_matches("https://")
 }
 
-fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context) {
+fn backdrop_choices(app: &mut InspectorApp, ui: &mut Ui, theme: &NpiTheme, live: bool) {
+    use crate::backdrop::Backdrop;
+    about_section_label(ui, theme, "WINDOW BACKDROP");
+    let selected = Backdrop::from_setting(&app.settings.win11_backdrop_mode, false);
+    #[cfg(windows)]
+    let choices = [
+        ("Mica Alt (default)", "Default", 155.0),
+        ("Mica", "MainWindow", 85.0),
+        ("Acrylic", "Acrylic", 95.0),
+        ("Off", "Disabled", 75.0),
+    ];
+    #[cfg(not(windows))]
+    let choices = [("On", "Default", 85.0), ("Off", "Disabled", 85.0)];
+    ui.horizontal_wrapped(|ui| {
+        for (label, value, width) in choices {
+            let mode = Backdrop::from_setting(value, false);
+            let active = mode == selected
+                || (cfg!(not(windows)) && value == "Default" && selected != Backdrop::Opaque);
+            if menu_item_selected(ui, theme, label, active, width) && !active {
+                app.settings.win11_backdrop_mode = value.to_owned();
+                app.dirty_settings = true;
+                ui.ctx().request_repaint();
+            }
+        }
+    });
+    if !live {
+        ui.weak("Applies on the next launch with transparency available.");
+    }
+}
+
+fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context, live_backdrop: bool) {
     if !app.about_open {
         return;
     }
@@ -6257,6 +6331,8 @@ fn about_dialog(app: &mut InspectorApp, ctx: &egui::Context) {
                     app.dirty_settings = true;
                 }
             }
+            ui.add_space(4.0);
+            backdrop_choices(app, ui, &theme, live_backdrop);
             ui.add_space(4.0);
             about_section_label(ui, &theme, "DENSITY");
             for (label, density) in [
@@ -6873,7 +6949,11 @@ mod ui_tests {
 
     #[test]
     fn a_new_application_can_be_a_name_or_a_path() {
+        // is_path uses the host's absolute path syntax.
+        #[cfg(windows)]
         let game = r"C:\Games\Doom\doom.exe";
+        #[cfg(not(windows))]
+        let game = "/Games/Doom/doom.exe";
         let mut application = NewApplication::default();
         application.choose(std::path::Path::new(game), false);
         assert_eq!(application.text, "doom.exe");
@@ -7285,6 +7365,7 @@ mod ui_tests {
         looks: Vec<(String, FontId, Color32)>,
         /// Places of the drawings in the green that marks what can be done.
         green: Vec<Rect>,
+        clears: Vec<Rect>,
         /// What the last frame asked the window to do.
         commands: Vec<egui::ViewportCommand>,
     }
@@ -7312,6 +7393,7 @@ mod ui_tests {
                 texts: Vec::new(),
                 looks: Vec::new(),
                 green: Vec::new(),
+                clears: Vec::new(),
                 commands: Vec::new(),
             };
             test.wait(|app| app.profile.is_some());
@@ -7337,6 +7419,14 @@ mod ui_tests {
                 app.show_upstream(&ctx, ui);
             });
             output.textures_delta.clear();
+            self.clears = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Clear(rect) => Some(rect.intersect(shape.clip_rect)),
+                    _ => None,
+                })
+                .collect();
             self.commands = output
                 .viewport_output
                 .remove(&egui::ViewportId::ROOT)
@@ -7433,6 +7523,62 @@ mod ui_tests {
             }
             self.frame(Vec::new());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_theme_command_matches_the_backdrop_even_when_windows_disagrees() {
+        let mut test = WindowTest::open("Starfield");
+        for (name, system, expected) in [
+            (
+                "CleanWhiteTheme.xaml",
+                egui::Theme::Dark,
+                egui::SystemTheme::Light,
+            ),
+            (
+                "MidnightTheme.xaml",
+                egui::Theme::Light,
+                egui::SystemTheme::Dark,
+            ),
+        ] {
+            test.system_theme = Some(system);
+            test.app.inner.settings.theme = name.into();
+            test.app.apply_appearance(&test.ctx);
+            test.frame(Vec::new());
+            assert!(test.commands.iter().any(|command| {
+                matches!(command, egui::ViewportCommand::SetTheme(value) if *value == expected)
+            }));
+        }
+    }
+
+    #[test]
+    fn about_selects_the_upstream_backdrop_setting() {
+        let mut test = WindowTest::open("Starfield");
+        test.app.inner.about_open = true;
+        test.frame(Vec::new());
+        test.frame(Vec::new());
+        test.click("○ Off");
+        assert_eq!(test.app.inner.settings.win11_backdrop_mode, "Disabled");
+        #[cfg(windows)]
+        test.click("○ Mica Alt (default)");
+        #[cfg(not(windows))]
+        test.click("○ On");
+        assert_eq!(test.app.inner.settings.win11_backdrop_mode, "Default");
+    }
+
+    #[test]
+    fn backdrop_exposes_only_the_title_and_toolbar() {
+        let mut test = WindowTest::open("Starfield");
+        assert!(test.clears.is_empty());
+        test.app.backdrop = crate::backdrop::Backdrop::Mica;
+        test.frame(Vec::new());
+        assert_eq!(test.clears.len(), 2);
+        assert!(test.clears[0].contains(Pos2::new(700.0, 25.0)));
+        assert!(test.clears[1].top() >= test.clears[0].bottom());
+        assert!(test.clears.iter().all(|rect| rect.bottom() < 200.0));
+        test.app.backdrop = crate::backdrop::Backdrop::Opaque;
+        test.frame(Vec::new());
+        assert!(test.clears.is_empty());
     }
 
     /// Regression: the answer went into a copy, so no profile could be deleted.

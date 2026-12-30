@@ -15,8 +15,8 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.22.1"
 bytemuck = { version = "1.25", features = ["derive", "extern_crate_alloc", "min_const_generics"] }
-# CPU renderer only, from the egui-clearcpu fork (see [patch.crates-io] below).
-eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "links", "persistence", "software"] }
+# CPU rendering is the default at runtime. The fork also supplies LCD text to wgpu.
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "links", "persistence", "software", "wgpu_no_default_features"] }
 # Only for `set_pointer_stable_rect`; eframe pulls it in anyway.
 egui-winit = { version = "0.38.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -30,11 +30,13 @@ thiserror = "2.0"
 # Windowing backends are implicit on Windows; Linux (e.g. WSLg) needs them enabled explicitly.
 # On Linux the shared build then only fails at runtime when NVIDIA's nvapi64.dll is absent.
 [target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["dx12"] }
 winreg = "0.55"
 # The Windows functions wrapped in src/win32.rs.
 windows = { version = "0.62", features = [
     "Win32_Globalization",
     "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
@@ -43,12 +45,14 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
+    "Win32_UI_Controls",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["vulkan"] }
 eframe = { version = "0.38.1", default-features = false, features = ["x11", "wayland"] }
 
 [profile.release]

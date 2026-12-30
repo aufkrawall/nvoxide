@@ -9,6 +9,7 @@ mod app {
 
     include!("original_ui.rs");
 }
+mod backdrop;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod decrypt;
 mod dlss;
@@ -67,6 +68,7 @@ struct Cli {
     show_only_csn: bool,
     disable_scan: bool,
     disable_transparency: bool,
+    gpu: bool,
     mock: bool,
     no_elevate: bool,
     help: bool,
@@ -253,10 +255,11 @@ fn main() -> ExitCode {
             .ok();
     }
 
-    // Everything is drawn by the CPU renderer of the egui fork: no GPU, driver or
-    // shader compiler is involved, so this driver tool still starts when the
-    // graphics driver itself is broken.
-    let native_options = build_native_options(&stored_settings);
+    let backdrop = backdrop::Backdrop::requested(
+        &stored_settings.win11_backdrop_mode,
+        cli.disable_transparency,
+    );
+    let native_options = build_native_options(&stored_settings, backdrop, cli.gpu);
     startup_trace::mark("window requested");
     let result = eframe::run_native(
         "nvoxide",
@@ -265,7 +268,7 @@ fn main() -> ExitCode {
             // The automatic startup update check lives in
             // `InspectorApp::poll_update_check` (first frame, off-thread);
             // nothing to do here besides constructing the app.
-            Ok(Box::new(OriginalInspectorApp::new_with_forwarding(
+            let mut app = OriginalInspectorApp::new_with_forwarding(
                 cc,
                 driver,
                 startup_imports,
@@ -274,7 +277,9 @@ fn main() -> ExitCode {
                 cli.mock,
                 payload_receiver,
                 startup_import_mode,
-            )))
+            );
+            app.set_backdrop(cc, backdrop);
+            Ok(Box::new(app))
         }),
     );
     match result {
@@ -289,9 +294,15 @@ fn main() -> ExitCode {
 
 /// Window geometry restore (settings.xml, upstream-compatible) for the CPU
 /// renderer.
-fn build_native_options(stored_settings: &settings::UserSettings) -> eframe::NativeOptions {
+fn build_native_options(
+    stored_settings: &settings::UserSettings,
+    backdrop: backdrop::Backdrop,
+    gpu: bool,
+) -> eframe::NativeOptions {
+    let transparent = backdrop != backdrop::Backdrop::Opaque;
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("nvoxide")
+        .with_transparent(transparent)
         .with_inner_size([1400.0, 920.0])
         .with_min_inner_size([1000.0, 650.0])
         // The application draws its own window frame.
@@ -320,13 +331,35 @@ fn build_native_options(stored_settings: &settings::UserSettings) -> eframe::Nat
             ]);
     }
 
-    eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         persist_window: false,
         centered: stored_settings.window_width == 0,
         renderer: eframe::Renderer::Software,
         ..Default::default()
+    };
+    if gpu {
+        options.renderer = eframe::Renderer::Wgpu;
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+        {
+            #[cfg(windows)]
+            {
+                setup.instance_descriptor.backends = wgpu::Backends::DX12;
+                if transparent {
+                    setup
+                        .instance_descriptor
+                        .backend_options
+                        .dx12
+                        .presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                setup.instance_descriptor.backends = wgpu::Backends::VULKAN;
+            }
+        }
     }
+    options
 }
 
 #[cfg(target_os = "windows")]
@@ -473,12 +506,12 @@ fn parse_arguments(args: &[String]) -> Cli {
             "-disablescan" => cli.disable_scan = true,
             "-mock" => cli.mock = true,
             "-noelevate" | "--no-elevate" | "-noelevation" => cli.no_elevate = true,
-            // Kept for upstream command-line compatibility.
             "-disabletransparency" => cli.disable_transparency = true,
             // Both spellings are accepted: `-useSoftwareRendering` is what the
             // README and `--help` document, `-softwarerendering` is what earlier
-            // builds of this port accepted. Rendering always happens on the CPU.
-            "-usesoftwarerendering" | "-softwarerendering" => {}
+            // builds of this port accepted.
+            "-usesoftwarerendering" | "-softwarerendering" => cli.gpu = false,
+            "-usegpurendering" => cli.gpu = true,
             "-exportcustomized" => {
                 let path = args
                     .get(index + 1)
@@ -538,8 +571,9 @@ fn print_help() {
         "  -createCSN [file]        Generate a CustomSettingNames skeleton and exit",
         "  -showOnlyCSN             Start with a common (CSN) only view",
         "  -disableScan             Skip the startup modified-profiles scan",
-        "  -useSoftwareRendering    Accepted for upstream compatibility (always rendered on the CPU)",
-        "  -disableTransparency     Accepted for upstream compatibility",
+        "  -useSoftwareRendering    Use the CPU renderer (default)",
+        "  -useGpuRendering         Use Direct3D 12 on Windows or Vulkan on Linux",
+        "  -disableTransparency     Use solid window chrome for this run",
         "  -mock                    Run against a deterministic mock driver (no GPU needed)",
         "  -noElevate               Do not relaunch elevated; legacy settings (01 - Compatibility) cannot be written then",
         "  -uninstall               Remove an installed nvoxide",

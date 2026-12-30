@@ -529,6 +529,8 @@ type Icon = fn(&egui::Painter, Rect, Color32);
 
 pub struct OriginalInspectorApp {
     inner: InspectorApp,
+    backdrop: crate::backdrop::Backdrop,
+    backdrop_dark: Option<bool>,
     /// (metadata generation the text was built for, the footer chip text).
     known_settings_cache: (Option<u64>, String),
     /// Text the free-form value editor started from, keyed by setting id.
@@ -598,11 +600,38 @@ impl OriginalInspectorApp {
             known_settings_cache: (None, String::new()),
             free_edit_original: None,
             revealed_setting: None,
+            backdrop: crate::backdrop::Backdrop::Opaque,
+            backdrop_dark: None,
         }
     }
 
     fn theme(&self) -> NpiTheme {
         NpiTheme::by_name(&self.inner.settings.theme)
+    }
+
+    pub fn set_backdrop(
+        &mut self,
+        cc: &eframe::CreationContext<'_>,
+        mode: crate::backdrop::Backdrop,
+    ) {
+        let dark = self.theme().is_dark();
+        if cc.integration_info.transparent_surface
+            && cc
+                .winit_window()
+                .is_some_and(|window| mode.apply(window, dark))
+        {
+            self.backdrop = mode;
+            self.backdrop_dark = Some(dark);
+        }
+    }
+
+    fn chrome_fill(&self, painter: &egui::Painter, rect: Rect, color: Color32, alpha: u8) {
+        if self.backdrop != crate::backdrop::Backdrop::Opaque {
+            painter.add(egui::Shape::Clear(rect));
+            painter.rect_filled(rect, 0.0, color.gamma_multiply_u8(alpha));
+        } else {
+            painter.rect_filled(rect, 0.0, color);
+        }
     }
 
     fn density(&self) -> Density {
@@ -618,7 +647,18 @@ impl OriginalInspectorApp {
 }
 
 impl eframe::App for OriginalInspectorApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let dark = self.theme().is_dark();
+        if self.backdrop_dark.is_some_and(|previous| previous != dark)
+            && let Some(window) = frame.winit_window()
+        {
+            if self.backdrop.apply(window, dark) {
+                self.backdrop_dark = Some(dark);
+            } else {
+                self.backdrop = crate::backdrop::Backdrop::Opaque;
+                self.backdrop_dark = None;
+            }
+        }
         self.inner.poll_later_starts(ctx);
     }
 
@@ -714,7 +754,13 @@ impl OriginalInspectorApp {
             Sense::click_and_drag(),
         );
         let painter = &ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, theme.titlebar_bg);
+        // The title uses light text in all four themes, including on light Mica.
+        self.chrome_fill(
+            painter,
+            rect,
+            theme.titlebar_bg,
+            if theme.is_dark() { 120 } else { 190 },
+        );
 
         // Window dragging + double-click maximize on the empty title bar area.
         if resp.drag_started() && !self.inner.resize_active {
@@ -1326,7 +1372,7 @@ impl OriginalInspectorApp {
             Vec2::new(ui.available_width(), density.toolbar_height()),
             Sense::hover(),
         );
-        ui.painter().rect_filled(band_rect, 0.0, theme.toolbar_bg);
+        self.chrome_fill(ui.painter(), band_rect, theme.toolbar_bg, 184);
 
         let row_top = band_rect.top() + 6.0;
         let y_center = row_top + 17.0;

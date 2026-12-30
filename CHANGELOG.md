@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- **Translucent title bar and toolbar:** on Windows 11 22H2 and later they show the system backdrop (Mica, Acrylic or tabbed) that `settings.xml` selects, like the original. Windows' own transparency setting is respected, and `-disableTransparency` now turns the effect off.
+- **Drawing with the GPU:** `-useGpuRendering` uses Direct3D 12 on Windows or Vulkan on Linux. The CPU stays the default.
+
 ### Changed
 
 - **Favorite settings:** they are sorted by name. They were sorted by their original groups, which the favorites do not show, so the order looked random.

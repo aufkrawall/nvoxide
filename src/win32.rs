@@ -54,6 +54,71 @@ use windows::{
     core::{HSTRING, Interface, PCWSTR, w},
 };
 
+/// Whether Windows can supply the system backdrop and the user allows transparency.
+pub fn system_backdrop_available() -> bool {
+    use winreg::{
+        RegKey,
+        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    };
+    let build: Option<u32> = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("CurrentBuildNumber").ok())
+        .and_then(|s| s.parse().ok());
+    let enabled = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .ok()
+        .and_then(|key| key.get_value::<u32, _>("EnableTransparency").ok());
+    build.is_some_and(|b| b >= 22621) && enabled != Some(0)
+}
+
+pub fn apply_backdrop(
+    window: &egui_winit::winit::window::Window,
+    mode: crate::backdrop::Backdrop,
+    dark: bool,
+) -> bool {
+    use egui_winit::winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
+            DwmSetWindowAttribute,
+        },
+        UI::Controls::MARGINS,
+    };
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut _);
+    let kind: i32 = match mode {
+        crate::backdrop::Backdrop::Opaque => 1,
+        crate::backdrop::Backdrop::Mica => 2,
+        crate::backdrop::Backdrop::Acrylic => 3,
+        crate::backdrop::Backdrop::Tabbed => 4,
+    };
+    let margins = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
+    };
+    let dark = i32::from(dark);
+    // SAFETY: the borrowed window keeps HWND live. Both attributes take one 32-bit value.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            4,
+        );
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const kind).cast(), 4).is_ok()
+            && DwmExtendFrameIntoClientArea(hwnd, &margins).is_ok()
+    }
+}
+
 /// Whether this process has administrator rights. Deprecated by Microsoft, but available
 /// everywhere, and exactly the check of the original application.
 pub fn is_user_admin() -> bool {

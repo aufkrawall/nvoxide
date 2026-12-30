@@ -106,8 +106,7 @@ pub struct UserSettings {
     pub theme: String,
     #[serde(default = "default_display_density")]
     pub display_density: String,
-    /// Unused: this port paints an opaque window, which hides any backdrop. Kept
-    /// so settings.xml files stay interchangeable with the original application.
+    /// Upstream system backdrop selection for the window chrome.
     #[serde(default = "default_backdrop_mode")]
     pub win11_backdrop_mode: String,
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Favorite settings:** they are sorted by name. They were sorted by their original groups, which the favorites do not show, so the order looked random.
+- **View of the settings list:** nvoxide starts with the view you chose last, such as "All Settings", "Favorites" or a group, instead of always "Common Settings".
+
 ## 0.1.13 - 2026-12-29
 
 ### Changed

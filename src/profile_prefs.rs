@@ -52,6 +52,7 @@ struct Document {
     favorite_profiles: StringList,
     profile_filter: String,
     description_collapsed: bool,
+    setting_view: String,
 }
 
 pub fn is_global_profile(name: &str) -> bool {
@@ -74,6 +75,7 @@ pub struct ProfilePrefs {
     names: HashSet<String>,
     filter: ProfileFilter,
     description_collapsed: bool,
+    setting_view: String,
 }
 
 impl ProfilePrefs {
@@ -88,6 +90,7 @@ impl ProfilePrefs {
             path,
             filter: ProfileFilter::parse(&document.profile_filter),
             description_collapsed: document.description_collapsed,
+            setting_view: document.setting_view,
             ..Self::default()
         };
         for name in document.favorite_profiles.items {
@@ -106,6 +109,7 @@ impl ProfilePrefs {
             },
             profile_filter: self.filter.as_str().to_owned(),
             description_collapsed: self.description_collapsed,
+            setting_view: self.setting_view.clone(),
         };
         settings::write_document(
             &self.path,
@@ -136,6 +140,19 @@ impl ProfilePrefs {
     pub fn set_description_collapsed(&mut self, collapsed: bool) {
         self.description_collapsed = collapsed;
         self.save();
+    }
+
+    /// The view of the settings list that was chosen last, as named in its menu; empty if none
+    /// was. It may not exist anymore.
+    pub fn setting_view(&self) -> &str {
+        &self.setting_view
+    }
+
+    pub fn set_setting_view(&mut self, view: &str) {
+        if self.setting_view != view {
+            self.setting_view = view.to_owned();
+            self.save();
+        }
     }
 
     /// The global profile is always listed first and cannot be a favorite.

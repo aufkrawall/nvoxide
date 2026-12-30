@@ -2502,7 +2502,7 @@ impl OriginalInspectorApp {
         if !self.inner.group_filter_open {
             return;
         }
-        let options = self.group_filter_options();
+        let options = self.inner.view_options();
         let mut picked: Option<String> = None;
         if let Some(area_rect) = dropdown(
             ui,
@@ -2528,7 +2528,7 @@ impl OriginalInspectorApp {
             self.inner.group_filter_open = false;
         }
         if let Some(option) = picked {
-            self.inner.group_filter = option;
+            self.inner.choose_view(option);
             self.inner.group_filter_open = false;
         }
     }
@@ -2625,19 +2625,6 @@ impl OriginalInspectorApp {
         if self.set_column_width(fit_name, desired, width) {
             self.inner.dirty_settings = true;
         }
-    }
-
-    fn group_filter_options(&mut self) -> Vec<String> {
-        let mut options = vec![VIEW_COMMON.to_owned()];
-        // `-showOnlyCSN` leaves nothing else to show.
-        if !self.inner.show_only_csn {
-            options.push(VIEW_ALL.to_owned());
-        }
-        if !self.inner.settings.favorite_setting_ids.items.is_empty() {
-            options.push(VIEW_FAVORITES.to_owned());
-        }
-        options.extend(sorted_group_names(&mut self.inner));
-        options
     }
 
     // ------------------------------------------------------------------
@@ -7891,7 +7878,7 @@ mod ui_tests {
         test.app.inner.group_filter_open = true;
         test.frame(Vec::new());
         test.frame(Vec::new());
-        for option in test.app.group_filter_options().iter().take(10) {
+        for option in test.app.inner.view_options().iter().take(10) {
             assert!(test.shows(option), "{option}");
         }
     }

@@ -124,6 +124,7 @@ pub struct InspectorApp {
 
     search: String,
     group_filter: String,
+    restored_view_checked: bool,
     edits: ProfileEdits,
     edit_text: HashMap<u32, String>,
     selected_setting_id: Option<u32>,
@@ -586,6 +587,8 @@ impl InspectorApp {
         };
 
         let import_mode = settings.import_mode;
+        let profile_prefs = ProfilePrefs::load();
+        let group_filter = restored_view(&profile_prefs);
         let pending_imports = if startup_imports.is_empty() {
             Vec::new()
         } else {
@@ -609,7 +612,8 @@ impl InspectorApp {
             base_profile_name: String::new(),
             pending_profile_request: None,
             search: String::new(),
-            group_filter: VIEW_COMMON.into(),
+            group_filter,
+            restored_view_checked: false,
             edits: ProfileEdits::default(),
             edit_text: HashMap::new(),
             selected_setting_id: None,
@@ -648,7 +652,7 @@ impl InspectorApp {
             profile_picker_open: false,
             profile_search: String::new(),
             profile_pick_index: 0,
-            profile_prefs: ProfilePrefs::load(),
+            profile_prefs,
             profile_picker_list: PickerList::default(),
             games: GameLibrary::new(),
             mock,
@@ -1219,6 +1223,7 @@ impl InspectorApp {
         self.outgoing = None;
         // The key only knows the number of settings, not which ones they are.
         self.visible_cache_key = None;
+        self.check_restored_view();
         self.pending_apply = false;
         self.error = None;
 
@@ -1386,6 +1391,38 @@ impl InspectorApp {
         )
     }
 
+    /// Entries of the view menu.
+    pub(crate) fn view_options(&mut self) -> Vec<String> {
+        let mut options = vec![VIEW_COMMON.to_owned()];
+        // `-showOnlyCSN` leaves nothing else to show.
+        if !self.show_only_csn {
+            options.push(VIEW_ALL.to_owned());
+        }
+        if !self.settings.favorite_setting_ids.items.is_empty() {
+            options.push(VIEW_FAVORITES.to_owned());
+        }
+        options.extend(sorted_group_names(self));
+        options
+    }
+
+    /// Selects a view and remembers it for the next start.
+    pub(crate) fn choose_view(&mut self, view: String) {
+        self.profile_prefs.set_setting_view(&view);
+        self.group_filter = view;
+        self.surface_save_error();
+    }
+
+    /// Replaces the view of the last session if it does not exist now. It stays saved, because
+    /// it can be back at the next start, for example without `-showOnlyCSN`. The groups are
+    /// only complete once a profile is loaded.
+    fn check_restored_view(&mut self) {
+        if !std::mem::replace(&mut self.restored_view_checked, true)
+            && !self.view_options().contains(&self.group_filter)
+        {
+            self.group_filter = VIEW_COMMON.to_owned();
+        }
+    }
+
     /// Ids of the selected view before the text search and the other filters.
     /// The setting groups narrow down the common view.
     fn view_setting_ids(&self) -> BTreeSet<u32> {
@@ -1482,16 +1519,13 @@ impl InspectorApp {
     }
 
     fn row_sort_key(&self, id: u32) -> (usize, String, String, u32) {
-        let favorite_rank = if self.settings.favorite_setting_ids.items.contains(&id) {
-            0
-        } else {
-            1
-        };
         let meta = self.profile_meta_service.snapshot(id);
-        let group = meta
-            .group_name
-            .clone()
-            .unwrap_or_else(|| "zz - unknown".into());
+        // Favorites are one section of the list, which does not show their own groups.
+        let (favorite_rank, group) = if self.settings.favorite_setting_ids.items.contains(&id) {
+            (0, "")
+        } else {
+            (1, meta.group_name.as_deref().unwrap_or("zz - unknown"))
+        };
         (
             favorite_rank,
             group.to_lowercase(),
@@ -2600,6 +2634,14 @@ pub(crate) const VIEW_COMMON: &str = "Common Settings";
 pub(crate) const VIEW_ALL: &str = "All Settings";
 pub(crate) const VIEW_FAVORITES: &str = "⭐ Favorites";
 
+/// The view to start with, see `InspectorApp::check_restored_view`.
+fn restored_view(prefs: &ProfilePrefs) -> String {
+    match prefs.setting_view() {
+        "" => VIEW_COMMON.to_owned(),
+        view => view.to_owned(),
+    }
+}
+
 /// Settings of the common view: the curated catalog plus whatever the user must
 /// not lose sight of, wherever it comes from — favorites, staged edits and, by
 /// option, settings that the open profile itself defines. Inherited values do
@@ -2833,6 +2875,71 @@ mod tests {
             app.poll_driver(&ctx);
             std::thread::yield_now();
         }
+    }
+
+    /// Regression: they were sorted by groups that the list does not show.
+    #[test]
+    fn favorites_are_sorted_by_name() {
+        let mut app = app();
+        run_until(&mut app, |app| app.profile.is_some());
+        app.group_filter = VIEW_COMMON.into();
+        let name_and_group = |app: &InspectorApp, id: u32| {
+            let meta = app.profile_meta_service.snapshot(id);
+            let name = meta.name.clone().unwrap_or_default().to_lowercase();
+            (name, meta.group_name.clone())
+        };
+        // The other settings stay sorted by group, so both ends are in different ones.
+        let ids = app.layout_visible_ids();
+        app.settings.favorite_setting_ids.items = ids.iter().copied().step_by(7).collect();
+        let count = app.settings.favorite_setting_ids.items.len();
+
+        for view in [VIEW_COMMON, VIEW_FAVORITES] {
+            app.group_filter = view.into();
+            let ids = app.layout_visible_ids();
+            let favorites: Vec<_> = ids[..count]
+                .iter()
+                .map(|id| name_and_group(&app, *id))
+                .collect();
+            assert!(favorites.is_sorted_by_key(|(name, _)| name), "{view}");
+            assert!(!favorites.is_sorted_by_key(|(_, group)| group), "{view}");
+        }
+    }
+
+    /// Regression: every start showed the common settings.
+    #[test]
+    fn the_chosen_view_survives_a_restart() {
+        let file = format!("nvoxide-view-{}.xml", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        let _ = std::fs::remove_file(&file);
+        // Like a start: the saved view is taken over and checked with the first profile.
+        let start = |show_only_csn: bool| {
+            let mut app = app();
+            app.show_only_csn = show_only_csn;
+            app.settings.favorite_setting_ids.items.clear();
+            app.profile_prefs = ProfilePrefs::load_from(file.clone());
+            app.group_filter = restored_view(&app.profile_prefs);
+            run_until(&mut app, |app| app.profile.is_some());
+            app
+        };
+
+        let mut app = start(false);
+        assert_eq!(app.group_filter, VIEW_COMMON);
+        let group = app.view_options().pop().expect("a group");
+        app.choose_view(group.clone());
+        assert_eq!(start(false).group_filter, group);
+
+        app.choose_view(VIEW_ALL.into());
+        assert_eq!(start(true).group_filter, VIEW_COMMON, "not available");
+        assert_eq!(start(false).group_filter, VIEW_ALL, "still saved");
+
+        for gone in [VIEW_FAVORITES, "A group of an older catalog"] {
+            app.choose_view(gone.into());
+            assert_eq!(start(false).group_filter, VIEW_COMMON, "{gone}");
+        }
+        app.choose_view(VIEW_FAVORITES.into());
+        let saved = ProfilePrefs::load_from(file.clone());
+        assert_eq!(saved.setting_view(), VIEW_FAVORITES);
+        let _ = std::fs::remove_file(&file);
     }
 
     /// Regression: both threw the staged changes away.
